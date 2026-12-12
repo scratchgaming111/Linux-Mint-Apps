@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=SpotDL Manager
+GenericName=Spotify Music Downloader
+Comment=Download and organize Spotify playlists and songs with spotDL
+Exec=/usr/bin/spotdl-manager
+Icon=spotdl-manager
+Terminal=false
+Type=Application
+Categories=Projects;
+Keywords=spotify;spotdl;music;mp3;downloader;playlist;
+StartupNotify=true

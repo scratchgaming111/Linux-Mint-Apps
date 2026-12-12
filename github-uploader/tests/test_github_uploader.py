@@ -1,0 +1,343 @@
+"""Comprehensive unit and integration tests for GitHub Uploader."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import MagicMock
+
+SRC_DIR = Path(__file__).resolve().parents[1] / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from github_uploader.config import (
+    ConfigManager,
+    DEFAULT_PROJECTS_DIR,
+    DEFAULT_PROVIDED_REPOS,
+    SavedRepo,
+    redact_secrets,
+)
+from github_uploader.git_engine import (
+    UploadRequest,
+    build_preview_commands,
+    execute_upload,
+)
+from github_uploader.github_api import (
+    GitHubApiError,
+    GitHubClient,
+    parse_github_link,
+    sanitize_repo_name,
+)
+from github_uploader.recommender import recommend_repo_setup
+
+
+class TestConfigManager(unittest.TestCase):
+    def test_default_location_can_be_removed_and_restored_and_other_folders_added(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            other_dir = Path(tmp) / "other-apps"
+            other_dir.mkdir()
+
+            mgr = ConfigManager(config_path=cfg_path, allow_keyring=False)
+            self.assertEqual(mgr.config.source_folders, [DEFAULT_PROJECTS_DIR])
+            self.assertEqual(
+                mgr.config.saved_repos[0].url,
+                DEFAULT_PROVIDED_REPOS[0]["url"],
+            )
+
+            # Include another folder
+            self.assertTrue(mgr.add_source_folder(str(other_dir)))
+            self.assertIn(str(other_dir.resolve()), mgr.config.source_folders)
+
+            # Remove default /home/linux/Projects location
+            self.assertTrue(mgr.remove_source_folder(DEFAULT_PROJECTS_DIR))
+            self.assertNotIn(DEFAULT_PROJECTS_DIR, mgr.config.source_folders)
+
+            # Reload from disk and verify removal persists!
+            mgr_reloaded = ConfigManager(config_path=cfg_path, allow_keyring=False)
+            self.assertEqual(mgr_reloaded.config.source_folders, [str(other_dir.resolve())])
+
+            # Restore default location
+            self.assertTrue(mgr_reloaded.restore_default_folder())
+            self.assertEqual(mgr_reloaded.config.source_folders[0], DEFAULT_PROJECTS_DIR)
+
+    def test_token_fallback_saves_0600_and_redacts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            mgr = ConfigManager(config_path=cfg_path, allow_keyring=False)
+            storage = mgr.set_token("ghp_superSecret123456789")
+            self.assertEqual(storage, "config")
+            self.assertEqual(mgr.get_token(), "ghp_superSecret123456789")
+            mode = stat.S_IMODE(os.stat(cfg_path).st_mode)
+            self.assertEqual(mode, 0o600)
+
+            masked = redact_secrets("push using ghp_superSecret123456789 ok", "ghp_superSecret123456789")
+            self.assertNotIn("ghp_superSecret123456789", masked)
+            self.assertIn("***TOKEN***", masked)
+
+    def test_saved_repos_add_and_remove(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = ConfigManager(config_path=Path(tmp) / "config.json", allow_keyring=False)
+            mgr.add_saved_repo(SavedRepo(name="demo", owner="u", url="https://github.com/u/demo.git"))
+            self.assertEqual(len(mgr.config.saved_repos), 2)
+            self.assertTrue(mgr.remove_saved_repo("https://github.com/u/demo.git"))
+            self.assertEqual(len(mgr.config.saved_repos), 1)
+
+
+class TestGitHubApiAndLinks(unittest.TestCase):
+    def test_parse_github_link_variants(self) -> None:
+        expected_https = "https://github.com/scratchgaming111/Linux-Mint-Apps.git"
+        for raw in (
+            "https://github.com/scratchgaming111/Linux-Mint-Apps.git",
+            "https://github.com/scratchgaming111/Linux-Mint-Apps",
+            "git@github.com:scratchgaming111/Linux-Mint-Apps.git",
+            "scratchgaming111/Linux-Mint-Apps",
+        ):
+            parsed = parse_github_link(raw)
+            self.assertEqual(parsed.owner, "scratchgaming111")
+            self.assertEqual(parsed.repo, "Linux-Mint-Apps")
+            self.assertEqual(parsed.https_url, expected_https)
+
+        with self.assertRaises(ValueError):
+            parse_github_link("https://example.com/not/github")
+
+    def test_sanitize_repo_name(self) -> None:
+        self.assertEqual(sanitize_repo_name(" My Cool App! "), "My-Cool-App")
+
+    def test_client_verify_create_and_device_flow_mocked(self) -> None:
+        session = MagicMock()
+
+        def make_resp(status: int, payload: object, headers: dict[str, str] | None = None) -> MagicMock:
+            r = MagicMock()
+            r.status_code = status
+            r.json.return_value = payload
+            r.headers = headers or {}
+            r.reason = "Error"
+            r.text = str(payload)
+            return r
+
+        session.request.side_effect = [
+            make_resp(
+                200,
+                {"login": "scratchgaming111", "name": "Linux User", "email": "u@example.com", "html_url": "https://github.com/scratchgaming111"},
+                {"X-OAuth-Scopes": "repo, read:user"},
+            ),
+            make_resp(
+                201,
+                {
+                    "name": "Linux-Mint-Apps",
+                    "full_name": "scratchgaming111/Linux-Mint-Apps",
+                    "clone_url": "https://github.com/scratchgaming111/Linux-Mint-Apps.git",
+                    "ssh_url": "git@github.com:scratchgaming111/Linux-Mint-Apps.git",
+                    "html_url": "https://github.com/scratchgaming111/Linux-Mint-Apps",
+                    "private": False,
+                    "default_branch": "main",
+                    "description": "Apps",
+                    "size": 0,
+                    "owner": {"login": "scratchgaming111"},
+                },
+            ),
+            make_resp(200, {"names": ["linux-mint"]}),
+            make_resp(404, {"message": "Not Found"}),
+        ]
+
+        client = GitHubClient(token="ghp_test123", session=session)
+        user = client.verify_token()
+        self.assertEqual(user.login, "scratchgaming111")
+        self.assertEqual(user.scopes, ["repo", "read:user"])
+
+        created = client.create_repository("Linux-Mint-Apps", description="Apps", topics=["linux-mint"])
+        self.assertEqual(created.full_name, "scratchgaming111/Linux-Mint-Apps")
+        self.assertTrue(created.is_empty)
+
+        self.assertIsNone(client.inspect_repository("scratchgaming111", "MissingRepo"))
+
+        # Device flow
+        session.post.side_effect = [
+            make_resp(
+                200,
+                {
+                    "device_code": "dev_123",
+                    "user_code": "ABCD-1234",
+                    "verification_uri": "https://github.com/login/device",
+                    "expires_in": 900,
+                    "interval": 5,
+                },
+            ),
+            make_resp(200, {"access_token": "gho_oauth_token"}),
+        ]
+        challenge = client.request_device_code("client_123")
+        self.assertEqual(challenge.user_code, "ABCD-1234")
+        status, tok, _ = client.poll_device_token("client_123", challenge.device_code)
+        self.assertEqual(status, "authorized")
+        self.assertEqual(tok, "gho_oauth_token")
+
+        # Empty token error
+        with self.assertRaises(GitHubApiError):
+            GitHubClient(token="").verify_token()
+
+
+class TestRecommender(unittest.TestCase):
+    def test_collection_vs_single_project_recommendations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            projects_dir = Path(tmp) / "Projects"
+            app1 = projects_dir / "deb-manager"
+            (app1 / "packaging" / "DEBIAN").mkdir(parents=True)
+            (app1 / "packaging" / "DEBIAN" / "control").write_text(
+                "Package: deb-manager\nDescription: Local deb installer\n", encoding="utf-8"
+            )
+            (app1 / "main.py").write_text("print('hi')\n", encoding="utf-8")
+
+            app2 = projects_dir / "ventoy-manager"
+            (app2 / "packaging" / "DEBIAN").mkdir(parents=True)
+            (app2 / "packaging" / "DEBIAN" / "control").write_text(
+                "Package: ventoy-manager\nDescription: USB Ventoy manager\n", encoding="utf-8"
+            )
+            (app2 / "app.py").write_text("print('hi')\n", encoding="utf-8")
+
+            rec_col = recommend_repo_setup([projects_dir], include_deb_files=False)
+            self.assertTrue(rec_col.is_collection)
+            self.assertEqual(rec_col.repo_name, "Linux-Mint-Apps")
+            self.assertFalse(rec_col.private)
+            self.assertIn("*.deb", rec_col.gitignore_content)
+            self.assertIn("deb-manager", rec_col.readme_content)
+
+            rec_single = recommend_repo_setup([app1], include_deb_files=True)
+            self.assertFalse(rec_single.is_collection)
+            self.assertEqual(rec_single.repo_name, "deb-manager")
+            self.assertNotIn("\n*.deb\n", rec_single.gitignore_content)
+
+
+class TestGitUploadEngine(unittest.TestCase):
+    def test_preview_commands_match_expected_sequence(self) -> None:
+        req = UploadRequest(
+            selected_folders=[Path("/home/linux/Projects")],
+            remote_url="https://github.com/scratchgaming111/Linux-Mint-Apps.git",
+            repo_name="Linux-Mint-Apps",
+            branch="main",
+            commit_message="first commit",
+        )
+        cmds = build_preview_commands(req)
+        self.assertEqual(
+            cmds,
+            [
+                'echo "# Linux-Mint-Apps" >> README.md',
+                "git init",
+                "git add .",
+                'git commit -m "first commit"',
+                "git branch -M main",
+                "git remote add origin https://github.com/scratchgaming111/Linux-Mint-Apps.git",
+                "git push -u origin main",
+            ],
+        )
+
+    def test_direct_and_multi_folder_staging_push_to_local_bare_remote(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bare_direct = root / "remote-direct.git"
+            subprocess.run(["git", "init", "--bare", str(bare_direct)], check=True, stdout=subprocess.DEVNULL)
+
+            proj_dir = root / "SingleApp"
+            proj_dir.mkdir()
+            (proj_dir / "hello.py").write_text("print('hello')\n", encoding="utf-8")
+
+            req_direct = UploadRequest(
+                selected_folders=[proj_dir],
+                remote_url=str(bare_direct),
+                repo_name="SingleApp",
+                branch="main",
+                commit_message="first commit",
+                mode="direct",
+                git_user_name="Tester",
+                git_user_email="tester@example.com",
+                token="ghp_secretNotStoredInGitConfig",
+            )
+            res = execute_upload(req_direct)
+            self.assertTrue(res.success)
+            self.assertTrue(res.committed)
+            self.assertTrue(res.pushed)
+            self.assertFalse(res.used_staging)
+            self.assertTrue((proj_dir / "README.md").is_file())
+
+            # Ensure token was NEVER written to .git/config
+            git_cfg = (proj_dir / ".git" / "config").read_text(encoding="utf-8")
+            self.assertNotIn("ghp_secretNotStoredInGitConfig", git_cfg)
+
+            # Verify commit exists on bare remote main branch
+            log_out = subprocess.check_output(
+                ["git", "--git-dir", str(bare_direct), "log", "main", "--oneline"],
+                text=True,
+            )
+            self.assertIn("first commit", log_out)
+
+            # Now test multi-folder Combined Staging Repo (including extra folder)
+            bare_multi = root / "remote-multi.git"
+            subprocess.run(["git", "init", "--bare", str(bare_multi)], check=True, stdout=subprocess.DEVNULL)
+            extra_dir = root / "ExtraTools"
+            extra_dir.mkdir()
+            (extra_dir / "tool.sh").write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+            # Put a nested .git inside proj_dir to verify staging strips nested .git!
+            staging_root = root / "staging"
+
+            req_multi = UploadRequest(
+                selected_folders=[proj_dir, extra_dir],
+                remote_url=str(bare_multi),
+                repo_name="Linux-Mint-Apps",
+                branch="main",
+                commit_message="first commit",
+                mode="auto",
+                git_user_name="Tester",
+                git_user_email="tester@example.com",
+                staging_root=staging_root,
+            )
+            res_multi = execute_upload(req_multi)
+            self.assertTrue(res_multi.success)
+            self.assertTrue(res_multi.used_staging)
+            self.assertTrue((res_multi.workspace_dir / "SingleApp" / "hello.py").is_file())
+            self.assertTrue((res_multi.workspace_dir / "ExtraTools" / "tool.sh").is_file())
+            self.assertFalse((res_multi.workspace_dir / "SingleApp" / ".git").exists())
+
+
+class TestGuiOffscreen(unittest.TestCase):
+    def test_main_window_folder_add_remove_default_and_preview(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        from github_uploader.ui import MainWindow
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg_mgr = ConfigManager(config_path=tmp_path / "config.json", allow_keyring=False)
+            extra = tmp_path / "extra_folder"
+            extra.mkdir()
+            (extra / "app.py").write_text("print(1)\n", encoding="utf-8")
+
+            win = MainWindow(config_manager=cfg_mgr)
+            self.assertEqual(win.source_list.count(), 1)
+            self.assertIn(DEFAULT_PROJECTS_DIR, win.source_list.item(0).text())
+
+            # Remove default location via UI action
+            win.source_list.setCurrentRow(0)
+            win._on_remove_selected_folder()
+            self.assertEqual(win.source_list.count(), 0)
+            self.assertTrue(win.restore_default_btn.isEnabled())
+
+            # Add custom folder via drop handler
+            win._on_folders_dropped([str(extra)])
+            self.assertEqual(win.source_list.count(), 1)
+
+            # Verify preview commands update with Linux-Mint-Apps default link
+            preview_text = win.cmd_preview_edit.toPlainText()
+            self.assertIn("git remote add origin https://github.com/scratchgaming111/Linux-Mint-Apps.git", preview_text)
+            self.assertIn("git push -u origin main", preview_text)
+            win.close()
+        app.processEvents()
+
+
+if __name__ == "__main__":
+    unittest.main()

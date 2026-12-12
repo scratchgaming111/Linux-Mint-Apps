@@ -1,0 +1,13 @@
+Package: script2deb
+Version: 1.1.0
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3, python3-gi, gir1.2-gtk-3.0, dpkg, policykit-1 | pkexec
+Recommends: desktop-file-utils, x-terminal-emulator | gnome-terminal
+Maintainer: Linux User <linux@local.lan>
+Description: Add .sh, .run, and Linux scripts cleanly to .deb systems
+ Script2Deb inspects .sh, .run, Python, and other Linux scripts or executables,
+ recommends safe packaging defaults, builds native .deb packages with optional
+ Applications menu launchers and /usr/bin commands, and lets you safely run
+ one-off .run installers or uninstall managed script packages via apt/dpkg.

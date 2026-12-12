@@ -1,0 +1,14 @@
+Package: deb-manager
+Version: 1.1.0
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, dpkg, apt, pkexec | policykit-1, xdg-utils
+Recommends: python3-apt
+Maintainer: linux <linux@localhost>
+Description: Local .deb discovery, drag-and-drop installer, and updater
+ Deb Manager recursively scans /home/linux/Projects (and any custom folders)
+ for .deb packages, compares them against currently installed packages, and
+ recommends updates and new installs. Supports drag-and-drop of .deb files,
+ folders, direct download URLs, and GitHub releases, plus single,
+ multi-select, dry-run simulation, and one-click batch installation.

@@ -1,0 +1,13 @@
+Package: asus-sound-fix
+Version: 0.1.5
+Section: sound
+Priority: optional
+Architecture: amd64
+Depends: libc6, systemd, python3
+Maintainer: Karso Cheung <karsoo2023@gmail.com>
+Homepage: https://github.com/Karso2023/vivobook_sound_fix
+Description: Speaker audio fix and diagnostics for ASUS Vivobook S14 Flip TP3407SA
+ Configures the TI TAS2781 smart amplifiers over I2C (TIAS2781) on boot
+ and resume so built-in speakers output audio properly. Includes the
+ asus-sound-fix-ctl diagnostic and management CLI, systemd service
+ hardening, modules-load configuration, and system-sleep resume hook.

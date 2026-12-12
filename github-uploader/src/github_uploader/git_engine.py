@@ -1,0 +1,444 @@
+"""Git initialization, multi-folder staging sync, and secure push engine."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import threading
+from typing import Callable
+
+from .config import default_staging_root, redact_secrets
+from .github_api import parse_github_link
+
+LogCallback = Callable[[str], None]
+
+
+@dataclass
+class UploadRequest:
+    """All inputs needed to initialize, commit, and push folders to GitHub."""
+
+    selected_folders: list[Path]
+    remote_url: str
+    repo_name: str = ""
+    branch: str = "main"
+    commit_message: str = "first commit"
+    mode: str = "auto"  # "auto" | "direct" | "staging"
+    create_readme: bool = True
+    readme_content: str = ""
+    apply_gitignore: bool = True
+    gitignore_content: str = ""
+    git_user_name: str = ""
+    git_user_email: str = ""
+    github_username: str = ""
+    token: str = ""
+    pull_if_remote_exists: bool = False
+    dry_run: bool = False
+    staging_root: Path | None = None
+
+
+@dataclass
+class UploadResult:
+    """Outcome summary of an upload run."""
+
+    success: bool
+    workspace_dir: Path
+    used_staging: bool
+    committed: bool
+    pushed: bool
+    message: str
+    commands_run: list[str] = field(default_factory=list)
+
+
+class UploadError(RuntimeError):
+    """Raised when git preparation or push fails."""
+
+
+def resolve_upload_strategy(request: UploadRequest) -> tuple[bool, Path]:
+    """Return (use_staging, workspace_dir) for the upload request."""
+    folders = [p.expanduser().resolve() for p in request.selected_folders]
+    if not folders:
+        raise UploadError("Select at least one folder to upload.")
+    for folder in folders:
+        if not folder.is_dir():
+            raise UploadError(f"Selected folder does not exist: {folder}")
+
+    if request.mode == "direct":
+        if len(folders) > 1:
+            raise UploadError("Direct in-place mode supports 1 folder; use Auto or Combined Staging for multiple folders.")
+        return False, folders[0]
+
+    use_staging = request.mode == "staging" or len(folders) > 1
+    if not use_staging:
+        return False, folders[0]
+
+    root = request.staging_root or default_staging_root()
+    try:
+        parsed = parse_github_link(request.remote_url)
+        slug = f"{parsed.owner}_{parsed.repo}"
+    except ValueError:
+        slug = request.repo_name or "staging_repo"
+    return True, root / slug
+
+
+def build_preview_commands(request: UploadRequest) -> list[str]:
+    """Return human-readable git setup commands equivalent to the configured upload."""
+    repo_title = request.repo_name.strip()
+    if not repo_title:
+        try:
+            repo_title = parse_github_link(request.remote_url).repo
+        except ValueError:
+            repo_title = request.selected_folders[0].name if request.selected_folders else "Linux-Mint-Apps"
+
+    branch = request.branch.strip() or "main"
+    commit_msg = (request.commit_message.strip() or "first commit").replace('"', '\\"')
+    remote_url = request.remote_url.strip() or "https://github.com/OWNER/REPO.git"
+
+    cmds: list[str] = []
+    if request.create_readme:
+        cmds.append(f'echo "# {repo_title}" >> README.md')
+    cmds.extend([
+        "git init",
+        "git add .",
+        f'git commit -m "{commit_msg}"',
+        f"git branch -M {branch}",
+        f"git remote add origin {remote_url}",
+        f"git push -u origin {branch}",
+    ])
+    return cmds
+
+
+class _AskPassContext:
+    """Context manager creating a temporary executable GIT_ASKPASS script."""
+
+    def __init__(self, username: str, token: str) -> None:
+        self.username = username or "x-access-token"
+        self.token = token
+        self._dir: tempfile.TemporaryDirectory[str] | None = None
+        self.script_path: Path | None = None
+
+    def __enter__(self) -> dict[str, str]:
+        env = os.environ.copy()
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        if not self.token:
+            return env
+
+        self._dir = tempfile.TemporaryDirectory(prefix="ghu_askpass_")
+        script = Path(self._dir.name) / "askpass.sh"
+        script.write_text(
+            "#!/bin/sh\n"
+            'case "$1" in\n'
+            '  *Username*|*username*) printf "%s\\n" "$GHU_USERNAME" ;;\n'
+            '  *) printf "%s\\n" "$GHU_TOKEN" ;;\n'
+            "esac\n",
+            encoding="utf-8",
+        )
+        os.chmod(script, 0o700)
+        self.script_path = script
+        env["GIT_ASKPASS"] = str(script)
+        env["GHU_USERNAME"] = self.username
+        env["GHU_TOKEN"] = self.token
+        return env
+
+    def __exit__(self, *_args: object) -> None:
+        if self._dir is not None:
+            self._dir.cleanup()
+
+
+def _sync_folders_into_staging(
+    folders: list[Path],
+    staging_dir: Path,
+    *,
+    include_gitignore_ignores: bool,
+    log: LogCallback,
+) -> None:
+    """Mirror selected source folders into staging_dir/<folder.name> without nested .git."""
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    preserved = {".git", "README.md", ".gitignore"}
+    desired_names = {f.name for f in folders}
+
+    # Handle name collisions across different parent directories gracefully
+    target_names: list[tuple[Path, str]] = []
+    used: set[str] = set()
+    for folder in folders:
+        name = folder.name
+        if name in used:
+            name = f"{folder.parent.name}_{folder.name}"
+        used.add(name)
+        target_names.append((folder, name))
+    desired_names = {name for _, name in target_names}
+
+    for existing in list(staging_dir.iterdir()):
+        if existing.name in preserved:
+            continue
+        if existing.name not in desired_names:
+            if existing.is_dir():
+                shutil.rmtree(existing)
+            else:
+                existing.unlink()
+
+    skip_dirs = {".git", "__pycache__", ".venv", "venv", ".pytest_cache", "node_modules"}
+    if include_gitignore_ignores:
+        skip_dirs.add("build")
+
+    for src_folder, target_name in target_names:
+        dest_folder = staging_dir / target_name
+        if dest_folder.exists():
+            shutil.rmtree(dest_folder)
+        log(f"Staging {src_folder} -> {dest_folder}")
+        shutil.copytree(
+            src_folder,
+            dest_folder,
+            symlinks=False,
+            ignore=shutil.ignore_patterns(*skip_dirs),
+        )
+
+
+def _run_git(
+    args: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    token: str,
+    log: LogCallback,
+    cancel_event: threading.Event | None = None,
+    check: bool = True,
+) -> tuple[int, str]:
+    cmd = ["git", *args]
+    log("$ " + redact_secrets(" ".join(cmd), token))
+    with subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    ) as proc:
+        lines: list[str] = []
+        assert proc.stdout is not None
+        while True:
+            if cancel_event and cancel_event.is_set():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                raise UploadError("Upload cancelled by user.")
+            line = proc.stdout.readline()
+            if not line and proc.poll() is not None:
+                break
+            if line:
+                cleaned = redact_secrets(line.rstrip("\n"), token)
+                lines.append(cleaned)
+                log(f"  {cleaned}")
+
+        rc = proc.wait()
+    output = "\n".join(lines)
+    if check and rc != 0:
+        raise UploadError(f"git {' '.join(args)} failed (exit {rc}): {output}")
+    return rc, output
+
+
+def _ensure_git_identity(
+    workspace: Path,
+    request: UploadRequest,
+    env: dict[str, str],
+    log: LogCallback,
+) -> None:
+    rc_name, out_name = _run_git(
+        ["config", "--get", "user.name"], cwd=workspace, env=env, token=request.token, log=lambda _m: None, check=False
+    )
+    rc_email, out_email = _run_git(
+        ["config", "--get", "user.email"], cwd=workspace, env=env, token=request.token, log=lambda _m: None, check=False
+    )
+    if rc_name != 0 or not out_name.strip():
+        name = request.git_user_name.strip() or request.github_username.strip() or "Linux User"
+        _run_git(["config", "user.name", name], cwd=workspace, env=env, token=request.token, log=log)
+    if rc_email != 0 or not out_email.strip():
+        user = request.github_username.strip() or "linux"
+        email = request.git_user_email.strip() or f"{user}@users.noreply.github.com"
+        _run_git(["config", "user.email", email], cwd=workspace, env=env, token=request.token, log=log)
+
+
+def execute_upload(
+    request: UploadRequest,
+    *,
+    log: LogCallback | None = None,
+    cancel_event: threading.Event | None = None,
+) -> UploadResult:
+    """Initialize repository, prepare files, commit changes, configure remote, and push."""
+    emit = log or (lambda _msg: None)
+    if not request.remote_url.strip():
+        raise UploadError("Target GitHub repository URL is required.")
+
+    # Normalize remote URL if it's a GitHub URL/slug; keep local bare paths for testing!
+    remote_url = request.remote_url.strip()
+    if "github.com" in remote_url or ("/" in remote_url and not Path(remote_url).exists() and "://" not in remote_url and not remote_url.startswith("git@")):
+        parsed = parse_github_link(remote_url)
+        remote_url = parsed.ssh_url if remote_url.startswith("git@") else parsed.https_url
+        repo_title = request.repo_name.strip() or parsed.repo
+    else:
+        repo_title = request.repo_name.strip() or Path(remote_url).stem
+
+    use_staging, workspace = resolve_upload_strategy(request)
+    branch = request.branch.strip() or "main"
+    commit_msg = request.commit_message.strip() or "first commit"
+    commands_run: list[str] = []
+
+    emit(f"Preparing upload ({'Combined Staging' if use_staging else 'Direct In-Place'}) in {workspace}")
+    if request.dry_run:
+        preview = build_preview_commands(request)
+        for cmd in preview:
+            emit(f"[DRY RUN] {cmd}")
+        return UploadResult(
+            success=True,
+            workspace_dir=workspace,
+            used_staging=use_staging,
+            committed=False,
+            pushed=False,
+            message="Dry run completed. No changes were committed or pushed.",
+            commands_run=preview,
+        )
+
+    if use_staging:
+        _sync_folders_into_staging(
+            [p.expanduser().resolve() for p in request.selected_folders],
+            workspace,
+            include_gitignore_ignores=request.apply_gitignore,
+            log=emit,
+        )
+
+    # Create or append README.md if requested and missing
+    readme_path = workspace / "README.md"
+    if request.create_readme and not readme_path.exists():
+        content = request.readme_content.strip() or f"# {repo_title}"
+        readme_path.write_text(content + "\n", encoding="utf-8")
+        emit(f"Created {readme_path}")
+        commands_run.append(f'echo "# {repo_title}" >> README.md')
+
+    # Create .gitignore if requested and missing
+    gitignore_path = workspace / ".gitignore"
+    if request.apply_gitignore and request.gitignore_content.strip() and not gitignore_path.exists():
+        gitignore_path.write_text(request.gitignore_content, encoding="utf-8")
+        emit(f"Created {gitignore_path}")
+
+    with _AskPassContext(request.github_username, request.token) as env:
+        if not (workspace / ".git").exists():
+            _run_git(["init"], cwd=workspace, env=env, token=request.token, log=emit, cancel_event=cancel_event)
+            commands_run.append("git init")
+
+        _ensure_git_identity(workspace, request, env, emit)
+
+        # Stage all files while ensuring nested .git dirs don't sneak in as gitlinks
+        _run_git(["add", "-A"], cwd=workspace, env=env, token=request.token, log=emit, cancel_event=cancel_event)
+        commands_run.append("git add -A")
+
+        # Check if anything is staged or if repo has no commits yet
+        rc_diff, _ = _run_git(
+            ["diff", "--cached", "--quiet"],
+            cwd=workspace,
+            env=env,
+            token=request.token,
+            log=lambda _m: None,
+            check=False,
+        )
+        committed = False
+        if rc_diff != 0:
+            _run_git(
+                ["commit", "-m", commit_msg],
+                cwd=workspace,
+                env=env,
+                token=request.token,
+                log=emit,
+                cancel_event=cancel_event,
+            )
+            commands_run.append(f'git commit -m "{commit_msg}"')
+            committed = True
+        else:
+            emit("Working tree has no new staged changes to commit.")
+
+        _run_git(
+            ["branch", "-M", branch],
+            cwd=workspace,
+            env=env,
+            token=request.token,
+            log=emit,
+            cancel_event=cancel_event,
+        )
+        commands_run.append(f"git branch -M {branch}")
+
+        # Configure origin without ever embedding tokens in remote URL
+        rc_remote, existing_origin = _run_git(
+            ["remote", "get-url", "origin"],
+            cwd=workspace,
+            env=env,
+            token=request.token,
+            log=lambda _m: None,
+            check=False,
+        )
+        if rc_remote == 0:
+            if existing_origin.strip() != remote_url:
+                _run_git(
+                    ["remote", "set-url", "origin", remote_url],
+                    cwd=workspace,
+                    env=env,
+                    token=request.token,
+                    log=emit,
+                    cancel_event=cancel_event,
+                )
+                commands_run.append(f"git remote set-url origin {remote_url}")
+        else:
+            _run_git(
+                ["remote", "add", "origin", remote_url],
+                cwd=workspace,
+                env=env,
+                token=request.token,
+                log=emit,
+                cancel_event=cancel_event,
+            )
+            commands_run.append(f"git remote add origin {remote_url}")
+
+        if request.pull_if_remote_exists:
+            rc_ls, out_ls = _run_git(
+                ["ls-remote", "--heads", "origin", branch],
+                cwd=workspace,
+                env=env,
+                token=request.token,
+                log=emit,
+                cancel_event=cancel_event,
+                check=False,
+            )
+            if rc_ls == 0 and out_ls.strip():
+                _run_git(
+                    ["pull", "--rebase", "origin", branch],
+                    cwd=workspace,
+                    env=env,
+                    token=request.token,
+                    log=emit,
+                    cancel_event=cancel_event,
+                )
+                commands_run.append(f"git pull --rebase origin {branch}")
+
+        _run_git(
+            ["push", "-u", "origin", branch],
+            cwd=workspace,
+            env=env,
+            token=request.token,
+            log=emit,
+            cancel_event=cancel_event,
+        )
+        commands_run.append(f"git push -u origin {branch}")
+
+    return UploadResult(
+        success=True,
+        workspace_dir=workspace,
+        used_staging=use_staging,
+        committed=committed,
+        pushed=True,
+        message=f"Successfully pushed to {remote_url} ({branch}).",
+        commands_run=commands_run,
+    )

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Deb Manager
+GenericName=Local .deb App Installer & Updater
+Comment=Discover, drag & drop, download, install, and update local .deb applications
+Exec=/usr/bin/deb-manager
+Icon=deb-manager
+Terminal=false
+Type=Application
+Categories=Projects;
+Keywords=deb;dpkg;apt;package;installer;updater;projects;
+StartupNotify=true

@@ -1,0 +1,14 @@
+Package: ventoy-manager
+Version: 1.0.0
+Section: utils
+Priority: optional
+Architecture: amd64
+Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, util-linux, udisks2, parted, pkexec | policykit-1, xdg-utils, bash, xz-utils
+Maintainer: linux <linux@localhost>
+Description: Native USB Ventoy setup, ISO installer, and storage threshold guard
+ Ventoy Manager detects external USB flash drives, bundles Ventoy 1.1.19 for
+ one-click USB bootloader installation and updates, and lets you queue and
+ install bootable ISO/IMG/WIM/VHD/EFI images directly onto your USB drive.
+ Includes a Settings tab with 5 common storage threshold circles (16 GB,
+ 32 GB, 64 GB recommended, 128 GB, 256 GB) plus manual custom GB input to
+ warn and block operations on oversized drives.

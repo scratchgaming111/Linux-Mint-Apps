@@ -1,0 +1,20 @@
+#!/bin/sh
+case "$1" in
+    post)
+        logger -t asus-sound-fix "Resuming ($2): checking TAS2781 amplifier state"
+        if [ -x /usr/bin/asus-sound-fix-ctl ]; then
+            output="$(/usr/bin/asus-sound-fix-ctl apply 2>&1)"
+            rc=$?
+        else
+            output="$(/usr/bin/asus-sound-fix 2>&1)"
+            rc=$?
+        fi
+        if [ -n "$output" ]; then
+            printf '%s\n' "$output" | logger -t asus-sound-fix
+        fi
+        if [ "$rc" -ne 0 ]; then
+            logger -t asus-sound-fix "Resume apply failed with exit code $rc"
+        fi
+        ;;
+esac
+exit 0

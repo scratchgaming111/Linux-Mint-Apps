@@ -1,0 +1,12 @@
+Package: spotdl-manager
+Version: 1.1.0
+Section: sound
+Priority: optional
+Architecture: amd64
+Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, ffmpeg, xdg-utils
+Maintainer: linux <linux@localhost>
+Description: Native GTK 3 desktop app and CLI manager for spotDL
+ SpotDL Manager wraps spotdl (https://github.com/spotDL/spotify-downloader) in
+ a native GTK 3 desktop application and CLI tool with audio format selection,
+ customizable music folder organization presets, default destination folder
+ support, and two-phase failed download isolation and automatic retry.
