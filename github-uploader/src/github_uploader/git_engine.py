@@ -57,6 +57,15 @@ class UploadError(RuntimeError):
     """Raised when git preparation or push fails."""
 
 
+class EmailPrivacyError(UploadError):
+    """Raised when GitHub rejects push due to GH007 private email restrictions."""
+
+    def __init__(self, message: str, workspace_dir: Path, current_email: str = "") -> None:
+        super().__init__(message)
+        self.workspace_dir = workspace_dir
+        self.current_email = current_email
+
+
 def resolve_upload_strategy(request: UploadRequest) -> tuple[bool, Path]:
     """Return (use_staging, workspace_dir) for the upload request."""
     folders = [p.expanduser().resolve() for p in request.selected_folders]
@@ -248,20 +257,104 @@ def _ensure_git_identity(
     request: UploadRequest,
     env: dict[str, str],
     log: LogCallback,
-) -> None:
+) -> str:
     rc_name, out_name = _run_git(
-        ["config", "--get", "user.name"], cwd=workspace, env=env, token=request.token, log=lambda _m: None, check=False
+        ["config", "--local", "--get", "user.name"], cwd=workspace, env=env, token=request.token, log=lambda _m: None, check=False
     )
     rc_email, out_email = _run_git(
+        ["config", "--local", "--get", "user.email"], cwd=workspace, env=env, token=request.token, log=lambda _m: None, check=False
+    )
+    desired_name = request.git_user_name.strip() or request.github_username.strip()
+    if desired_name:
+        if rc_name != 0 or out_name.strip() != desired_name:
+            _run_git(["config", "user.name", desired_name], cwd=workspace, env=env, token=request.token, log=log)
+    else:
+        rc_gname, out_gname = _run_git(
+            ["config", "--get", "user.name"], cwd=workspace, env=env, token=request.token, log=lambda _m: None, check=False
+        )
+        if rc_gname != 0 or not out_gname.strip():
+            _run_git(["config", "user.name", "Linux User"], cwd=workspace, env=env, token=request.token, log=log)
+
+    desired_email = request.git_user_email.strip()
+    if desired_email:
+        if rc_email != 0 or out_email.strip() != desired_email:
+            _run_git(["config", "user.email", desired_email], cwd=workspace, env=env, token=request.token, log=log)
+        return desired_email
+
+    rc_gemail, out_gemail = _run_git(
         ["config", "--get", "user.email"], cwd=workspace, env=env, token=request.token, log=lambda _m: None, check=False
     )
-    if rc_name != 0 or not out_name.strip():
-        name = request.git_user_name.strip() or request.github_username.strip() or "Linux User"
-        _run_git(["config", "user.name", name], cwd=workspace, env=env, token=request.token, log=log)
-    if rc_email != 0 or not out_email.strip():
+    if rc_gemail != 0 or not out_gemail.strip():
         user = request.github_username.strip() or "linux"
-        email = request.git_user_email.strip() or f"{user}@users.noreply.github.com"
-        _run_git(["config", "user.email", email], cwd=workspace, env=env, token=request.token, log=log)
+        fallback = f"{user}@users.noreply.github.com"
+        _run_git(["config", "user.email", fallback], cwd=workspace, env=env, token=request.token, log=log)
+        return fallback
+    return out_gemail.strip()
+
+
+def amend_unpushed_commits_author(
+    workspace: Path,
+    *,
+    name: str,
+    email: str,
+    branch: str = "main",
+    log: LogCallback | None = None,
+) -> int:
+    """Update local git author and rewrite unpushed commits on the branch to use the new email."""
+    emit = log or (lambda _m: None)
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    if name.strip():
+        _run_git(["config", "user.name", name.strip()], cwd=workspace, env=env, token="", log=emit)
+    _run_git(["config", "user.email", email.strip()], cwd=workspace, env=env, token="", log=emit)
+
+    rc_up, _ = _run_git(
+        ["rev-parse", "--verify", f"origin/{branch}"],
+        cwd=workspace,
+        env=env,
+        token="",
+        log=lambda _m: None,
+        check=False,
+    )
+    rev_range = f"origin/{branch}..HEAD" if rc_up == 0 else "HEAD"
+    rc_cnt, out_cnt = _run_git(
+        ["rev-list", "--count", rev_range],
+        cwd=workspace,
+        env=env,
+        token="",
+        log=lambda _m: None,
+        check=False,
+    )
+    count = int(out_cnt.strip()) if rc_cnt == 0 and out_cnt.strip().isdigit() else 0
+    if count == 0:
+        return 0
+    if count == 1:
+        _run_git(
+            ["commit", "--amend", "--reset-author", "--no-edit"],
+            cwd=workspace,
+            env=env,
+            token="",
+            log=emit,
+        )
+        return 1
+
+    if rc_up == 0:
+        _run_git(
+            ["rebase", f"origin/{branch}", "--exec", "git commit --amend --reset-author --no-edit"],
+            cwd=workspace,
+            env=env,
+            token="",
+            log=emit,
+        )
+    else:
+        _run_git(
+            ["rebase", "--root", "--exec", "git commit --amend --reset-author --no-edit"],
+            cwd=workspace,
+            env=env,
+            token="",
+            log=emit,
+        )
+    return count
 
 
 def execute_upload(
@@ -328,10 +421,17 @@ def execute_upload(
 
     with _AskPassContext(request.github_username, request.token) as env:
         if not (workspace / ".git").exists():
-            _run_git(["init"], cwd=workspace, env=env, token=request.token, log=emit, cancel_event=cancel_event)
+            _run_git(
+                ["-c", f"init.defaultBranch={branch}", "init"],
+                cwd=workspace,
+                env=env,
+                token=request.token,
+                log=emit,
+                cancel_event=cancel_event,
+            )
             commands_run.append("git init")
 
-        _ensure_git_identity(workspace, request, env, emit)
+        active_email = _ensure_git_identity(workspace, request, env, emit)
 
         # Stage all files while ensuring nested .git dirs don't sneak in as gitlinks
         _run_git(["add", "-A"], cwd=workspace, env=env, token=request.token, log=emit, cancel_event=cancel_event)
@@ -423,14 +523,23 @@ def execute_upload(
                 )
                 commands_run.append(f"git pull --rebase origin {branch}")
 
-        _run_git(
+        rc_push, push_out = _run_git(
             ["push", "-u", "origin", branch],
             cwd=workspace,
             env=env,
             token=request.token,
             log=emit,
             cancel_event=cancel_event,
+            check=False,
         )
+        if rc_push != 0:
+            if "GH007" in push_out or "email privacy restrictions" in push_out.lower():
+                raise EmailPrivacyError(
+                    "GitHub rejected the push (GH007) because the commit author email is private.",
+                    workspace_dir=workspace,
+                    current_email=active_email,
+                )
+            raise UploadError(f"git push -u origin {branch} failed (exit {rc_push}): {push_out}")
         commands_run.append(f"git push -u origin {branch}")
 
     return UploadResult(

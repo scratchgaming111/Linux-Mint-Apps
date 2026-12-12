@@ -24,6 +24,7 @@ from github_uploader.config import (
 )
 from github_uploader.git_engine import (
     UploadRequest,
+    amend_unpushed_commits_author,
     build_preview_commands,
     execute_upload,
 )
@@ -124,7 +125,13 @@ class TestGitHubApiAndLinks(unittest.TestCase):
         session.request.side_effect = [
             make_resp(
                 200,
-                {"login": "scratchgaming111", "name": "Linux User", "email": "u@example.com", "html_url": "https://github.com/scratchgaming111"},
+                {
+                    "id": 98765,
+                    "login": "scratchgaming111",
+                    "name": "Linux User",
+                    "email": None,
+                    "html_url": "https://github.com/scratchgaming111",
+                },
                 {"X-OAuth-Scopes": "repo, read:user"},
             ),
             make_resp(
@@ -149,6 +156,9 @@ class TestGitHubApiAndLinks(unittest.TestCase):
         client = GitHubClient(token="ghp_test123", session=session)
         user = client.verify_token()
         self.assertEqual(user.login, "scratchgaming111")
+        self.assertEqual(user.user_id, 98765)
+        self.assertEqual(user.noreply_email, "98765+scratchgaming111@users.noreply.github.com")
+        self.assertEqual(user.email, "98765+scratchgaming111@users.noreply.github.com")
         self.assertEqual(user.scopes, ["repo", "read:user"])
 
         created = client.create_repository("Linux-Mint-Apps", description="Apps", topics=["linux-mint"])
@@ -301,6 +311,31 @@ class TestGitUploadEngine(unittest.TestCase):
             self.assertTrue((res_multi.workspace_dir / "SingleApp" / "hello.py").is_file())
             self.assertTrue((res_multi.workspace_dir / "ExtraTools" / "tool.sh").is_file())
             self.assertFalse((res_multi.workspace_dir / "SingleApp" / ".git").exists())
+
+    def test_amend_unpushed_commits_author_rewrites_private_email(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = Path(tmp) / "repo"
+            repo_dir.mkdir()
+            subprocess.run(["git", "-c", "init.defaultBranch=main", "init"], cwd=repo_dir, check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(["git", "config", "user.name", "Samuel Fei"], cwd=repo_dir, check=True)
+            subprocess.run(["git", "config", "user.email", "private@example.com"], cwd=repo_dir, check=True)
+            (repo_dir / "a.txt").write_text("1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "a.txt"], cwd=repo_dir, check=True)
+            subprocess.run(["git", "commit", "-m", "first commit"], cwd=repo_dir, check=True, stdout=subprocess.DEVNULL)
+
+            amended = amend_unpushed_commits_author(
+                repo_dir,
+                name="Samuel Fei",
+                email="12345+scratchgaming111@users.noreply.github.com",
+                branch="main",
+            )
+            self.assertEqual(amended, 1)
+            author_email = subprocess.check_output(
+                ["git", "log", "-n", "1", "--format=%ae"],
+                cwd=repo_dir,
+                text=True,
+            ).strip()
+            self.assertEqual(author_email, "12345+scratchgaming111@users.noreply.github.com")
 
 
 class TestGuiOffscreen(unittest.TestCase):

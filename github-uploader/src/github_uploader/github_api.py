@@ -59,6 +59,8 @@ class GitHubUserInfo:
     email: str
     scopes: list[str]
     html_url: str
+    user_id: int = 0
+    noreply_email: str = ""
 
 
 @dataclass
@@ -193,15 +195,24 @@ class GitHubClient:
         data = resp.json()
         raw_scopes = resp.headers.get("X-OAuth-Scopes", "")
         scopes = [s.strip() for s in raw_scopes.split(",") if s.strip()]
-        email = str(data.get("email") or "").strip()
-        if not email:
-            email = self._fetch_primary_email()
+        login = str(data.get("login", ""))
+        user_id = int(data.get("id") or 0)
+        noreply = (
+            f"{user_id}+{login}@users.noreply.github.com"
+            if user_id and login
+            else (f"{login}@users.noreply.github.com" if login else "")
+        )
+        # Only use profile email if public; otherwise prefer noreply to avoid GH007 rejections.
+        public_email = str(data.get("email") or "").strip()
+        email = public_email or noreply or self._fetch_primary_email()
         return GitHubUserInfo(
-            login=str(data.get("login", "")),
-            name=str(data.get("name") or data.get("login") or ""),
+            login=login,
+            name=str(data.get("name") or login or ""),
             email=email,
             scopes=scopes,
             html_url=str(data.get("html_url", "")),
+            user_id=user_id,
+            noreply_email=noreply,
         )
 
     def _fetch_primary_email(self) -> str:

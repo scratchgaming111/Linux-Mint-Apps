@@ -42,7 +42,13 @@ from PyQt6.QtWidgets import (
 
 from . import __app_name__, __version__
 from .config import ConfigManager, DEFAULT_PROJECTS_DIR, SavedRepo
-from .git_engine import UploadRequest, build_preview_commands, execute_upload
+from .git_engine import (
+    EmailPrivacyError,
+    UploadRequest,
+    amend_unpushed_commits_author,
+    build_preview_commands,
+    execute_upload,
+)
 from .github_api import (
     GITHUB_TOKEN_NEW_URL,
     GitHubApiError,
@@ -58,6 +64,7 @@ class WorkerTask(QObject):
 
     finished = pyqtSignal(object)
     failed = pyqtSignal(str)
+    failed_exc = pyqtSignal(object)
     log_line = pyqtSignal(str)
 
     def __init__(self, fn: Callable[[Callable[[str], None]], Any]) -> None:
@@ -69,6 +76,7 @@ class WorkerTask(QObject):
             result = self._fn(self.log_line.emit)
             self.finished.emit(result)
         except Exception as exc:
+            self.failed_exc.emit(exc)
             self.failed.emit(str(exc))
 
 
@@ -593,12 +601,19 @@ class MainWindow(QMainWindow):
         sys_layout = QFormLayout(sys_group)
         self.git_name_edit = QLineEdit(self.cfg.git_user_name)
         self.git_email_edit = QLineEdit(self.cfg.git_user_email)
+        email_row = QHBoxLayout()
+        email_row.addWidget(self.git_email_edit, 1)
+        self.use_noreply_btn = QPushButton("Use GitHub Noreply")
+        self.use_noreply_btn.setToolTip("Use your private GitHub noreply email to prevent GH007 push rejections")
+        self.use_noreply_btn.clicked.connect(self._on_use_noreply_email)
+        email_row.addWidget(self.use_noreply_btn)
+
         self.default_dir_edit = QLineEdit(self.cfg.default_folder)
         self.use_system_git_chk = QCheckBox("Prefer system git/SSH credentials (do not require API token to push)")
         self.use_system_git_chk.setChecked(self.cfg.auth_mode == "system_git")
 
         sys_layout.addRow("git user.name:", self.git_name_edit)
-        sys_layout.addRow("git user.email:", self.git_email_edit)
+        sys_layout.addRow("git user.email:", email_row)
         sys_layout.addRow("Default Projects Dir:", self.default_dir_edit)
         sys_layout.addRow("", self.use_system_git_chk)
 
@@ -888,6 +903,7 @@ class MainWindow(QMainWindow):
         fn: Callable[[Callable[[str], None]], Any],
         on_done: Callable[[Any], None],
         on_fail: Callable[[str], None] | None = None,
+        on_fail_exc: Callable[[Exception], None] | None = None,
     ) -> None:
         thread = QThread(self)
         worker = WorkerTask(fn)
@@ -901,18 +917,20 @@ class MainWindow(QMainWindow):
             self._threads = [(t, w) for t, w in self._threads if t is not thread]
             on_done(result)
 
-        def cleanup_and_fail(err: str) -> None:
+        def cleanup_and_fail_exc(exc: Exception) -> None:
             thread.quit()
             thread.wait(2000)
             self._threads = [(t, w) for t, w in self._threads if t is not thread]
-            if on_fail:
-                on_fail(err)
+            if on_fail_exc:
+                on_fail_exc(exc)
+            elif on_fail:
+                on_fail(str(exc))
             else:
-                self._append_log(f"ERROR: {err}")
-                QMessageBox.critical(self, "Error", err)
+                self._append_log(f"ERROR: {exc}")
+                QMessageBox.critical(self, "Error", str(exc))
 
         worker.finished.connect(cleanup_and_done)
-        worker.failed.connect(cleanup_and_fail)
+        worker.failed_exc.connect(cleanup_and_fail_exc)
         self._threads.append((thread, worker))
         thread.start()
 
@@ -1117,16 +1135,104 @@ class MainWindow(QMainWindow):
             if not dry_run:
                 QMessageBox.information(self, "Upload Complete", result.message)
 
-        def fail(err: str) -> None:
+        def fail_exc(exc: Exception) -> None:
             self.progress_bar.setRange(0, 100)
             self.progress_bar.setValue(0)
             self.upload_btn.setEnabled(True)
             self.dry_run_btn.setEnabled(True)
             self.cancel_btn.setEnabled(False)
-            self._append_log(f"FAILED: {err}")
-            QMessageBox.critical(self, "Upload Failed", err)
+            self._append_log(f"FAILED: {exc}")
+            if isinstance(exc, EmailPrivacyError):
+                noreply = self._resolve_or_fetch_noreply_email()
+                if noreply:
+                    reply = QMessageBox.question(
+                        self,
+                        "GitHub Email Privacy Protection (GH007)",
+                        f"GitHub declined the push because the commit email ({exc.current_email or 'your email'}) "
+                        f"is private on your GitHub account.\n\n"
+                        f"Switch to your GitHub noreply email ({noreply}), amend the unpushed commit(s) in "
+                        f"{exc.workspace_dir}, and retry the push now?",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.Yes,
+                    )
+                    if reply == QMessageBox.StandardButton.Yes:
+                        self._fix_email_and_retry(exc.workspace_dir, noreply, request.branch)
+                        return
+            QMessageBox.critical(self, "Upload Failed", str(exc))
 
-        self._run_background(task, done, fail)
+        self._run_background(task, done, on_fail_exc=fail_exc)
+
+    def _preferred_noreply_email(self) -> str:
+        if self.cfg.github_noreply_email:
+            return self.cfg.github_noreply_email
+        if self.cfg.github_user_id and self.cfg.github_username:
+            return f"{self.cfg.github_user_id}+{self.cfg.github_username}@users.noreply.github.com"
+        if self.cfg.github_username:
+            return f"{self.cfg.github_username}@users.noreply.github.com"
+        return ""
+
+    def _resolve_or_fetch_noreply_email(self) -> str:
+        if not self.cfg.github_user_id:
+            token = self.cfg_mgr.get_token()
+            if token:
+                try:
+                    user = GitHubClient(token=token, timeout=8.0).verify_token()
+                    self.cfg.github_username = user.login
+                    self.cfg.github_user_id = user.user_id
+                    self.cfg.github_noreply_email = user.noreply_email
+                    self.cfg_mgr.save()
+                except Exception:
+                    pass
+        return self._preferred_noreply_email()
+
+    def _on_use_noreply_email(self) -> None:
+        noreply = self._resolve_or_fetch_noreply_email()
+        if not noreply:
+            QMessageBox.information(
+                self,
+                "Verify Token First",
+                "Verify your GitHub API Key or login first so your GitHub noreply email can be detected.",
+            )
+            return
+        self.git_email_edit.setText(noreply)
+        self.cfg.git_user_email = noreply
+        self.cfg_mgr.save()
+        self._append_log(f"Updated git user.email to GitHub noreply address: {noreply}")
+
+    def _fix_email_and_retry(self, workspace: Path, noreply: str, branch: str) -> None:
+        self.git_email_edit.setText(noreply)
+        self.cfg.git_user_email = noreply
+        self.cfg_mgr.save()
+        author_name = self.git_name_edit.text().strip() or self.cfg.github_username or "Linux User"
+        self.upload_btn.setEnabled(False)
+        self.dry_run_btn.setEnabled(False)
+        self.progress_bar.setRange(0, 0)
+        self._append_log(f"Amending unpushed commit(s) to use {noreply}...")
+
+        def amend_task(emit: Callable[[str], None]) -> int:
+            return amend_unpushed_commits_author(
+                workspace,
+                name=author_name,
+                email=noreply,
+                branch=branch,
+                log=emit,
+            )
+
+        def amend_done(count: int) -> None:
+            self.upload_btn.setEnabled(True)
+            self.dry_run_btn.setEnabled(True)
+            self.progress_bar.setRange(0, 100)
+            self._append_log(f"Amended {count} unpushed commit(s). Retrying push...")
+            self._start_upload(dry_run=False)
+
+        def amend_fail(err: str) -> None:
+            self.upload_btn.setEnabled(True)
+            self.dry_run_btn.setEnabled(True)
+            self.progress_bar.setRange(0, 100)
+            self._append_log(f"Failed to amend commit author: {err}")
+            QMessageBox.critical(self, "Amend Failed", err)
+
+        self._run_background(amend_task, amend_done, amend_fail)
 
     def _on_cancel_upload(self) -> None:
         if self._cancel_event:
@@ -1148,12 +1254,15 @@ class MainWindow(QMainWindow):
             where = self.cfg_mgr.set_token(token)
             self.cfg.auth_mode = "pat"
             self.cfg.github_username = user.login
+            self.cfg.github_user_id = getattr(user, "user_id", 0)
+            self.cfg.github_noreply_email = getattr(user, "noreply_email", "")
             if not self.git_name_edit.text().strip():
                 self.git_name_edit.setText(user.name or user.login)
                 self.cfg.git_user_name = self.git_name_edit.text().strip()
-            if not self.git_email_edit.text().strip() and user.email:
-                self.git_email_edit.setText(user.email)
-                self.cfg.git_user_email = user.email
+            safe_email = getattr(user, "noreply_email", "") or user.email
+            if not self.git_email_edit.text().strip() and safe_email:
+                self.git_email_edit.setText(safe_email)
+                self.cfg.git_user_email = safe_email
             self.cfg_mgr.save()
             self._update_auth_badge()
             self.token_storage_lbl.setText(f"Token verified for @{user.login} and stored in {where}.")
@@ -1226,6 +1335,12 @@ class MainWindow(QMainWindow):
             self.cfg_mgr.set_token(token)
             self.cfg.auth_mode = "oauth"
             self.cfg.github_username = user.login
+            self.cfg.github_user_id = getattr(user, "user_id", 0)
+            self.cfg.github_noreply_email = getattr(user, "noreply_email", "")
+            safe_email = getattr(user, "noreply_email", "") or user.email
+            if not self.git_email_edit.text().strip() and safe_email:
+                self.git_email_edit.setText(safe_email)
+                self.cfg.git_user_email = safe_email
             self.cfg_mgr.save()
             self.token_edit.setText(token)
             self._update_auth_badge()

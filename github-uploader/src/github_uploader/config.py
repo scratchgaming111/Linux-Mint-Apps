@@ -139,6 +139,8 @@ class AppConfig:
     selected_repo_url: str = DEFAULT_PROVIDED_REPOS[0]["url"]
     auth_mode: str = "pat"  # "pat" | "oauth" | "system_git"
     github_username: str = ""
+    github_user_id: int = 0
+    github_noreply_email: str = ""
     git_user_name: str = ""
     git_user_email: str = ""
     oauth_client_id: str = ""
@@ -174,6 +176,8 @@ class AppConfig:
             selected_repo_url=str(data.get("selected_repo_url", DEFAULT_PROVIDED_REPOS[0]["url"])),
             auth_mode=str(data.get("auth_mode", "pat")),
             github_username=str(data.get("github_username", "")),
+            github_user_id=int(data.get("github_user_id") or 0),
+            github_noreply_email=str(data.get("github_noreply_email", "")),
             git_user_name=str(data.get("git_user_name", "")),
             git_user_email=str(data.get("git_user_email", "")),
             oauth_client_id=str(data.get("oauth_client_id", "")),
