@@ -66,6 +66,24 @@ class EmailPrivacyError(UploadError):
         self.current_email = current_email
 
 
+class RemoteRejectedError(UploadError):
+    """Raised when git push is rejected because the remote branch has commits not present locally."""
+
+    def __init__(
+        self,
+        message: str,
+        workspace_dir: Path,
+        branch: str,
+        remote_url: str,
+        used_staging: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.workspace_dir = workspace_dir
+        self.branch = branch
+        self.remote_url = remote_url
+        self.used_staging = used_staging
+
+
 def resolve_upload_strategy(request: UploadRequest) -> tuple[bool, Path]:
     """Return (use_staging, workspace_dir) for the upload request."""
     folders = [p.expanduser().resolve() for p in request.selected_folders]
@@ -357,6 +375,239 @@ def amend_unpushed_commits_author(
     return count
 
 
+def _is_non_fast_forward_rejection(push_out: str) -> bool:
+    """Return True if git push failed because the remote branch contains unpulled commits."""
+    lower = push_out.lower()
+    if "[rejected]" not in lower:
+        return False
+    return any(
+        marker in lower
+        for marker in (
+            "fetch first",
+            "non-fast-forward",
+            "tip of your current branch is behind",
+            "remote contains work that you do not",
+        )
+    )
+
+
+def _sync_remote_branch_in_env(
+    workspace: Path,
+    *,
+    branch: str,
+    env: dict[str, str],
+    token: str,
+    log: LogCallback,
+    cancel_event: threading.Event | None = None,
+) -> bool:
+    """Fetch origin/<branch> and rebase local commits onto it, handling unrelated histories."""
+    rc_ls, out_ls = _run_git(
+        ["ls-remote", "--heads", "origin", branch],
+        cwd=workspace,
+        env=env,
+        token=token,
+        log=log,
+        cancel_event=cancel_event,
+        check=False,
+    )
+    if rc_ls != 0 or not out_ls.strip():
+        return False
+
+    _run_git(
+        ["fetch", "origin", branch],
+        cwd=workspace,
+        env=env,
+        token=token,
+        log=log,
+        cancel_event=cancel_event,
+    )
+
+    remote_ref = f"origin/{branch}"
+    rc_remote_ref, _ = _run_git(
+        ["rev-parse", "--verify", remote_ref],
+        cwd=workspace,
+        env=env,
+        token=token,
+        log=lambda _m: None,
+        check=False,
+    )
+    if rc_remote_ref != 0:
+        return False
+
+    rc_head, _ = _run_git(
+        ["rev-parse", "--verify", "HEAD"],
+        cwd=workspace,
+        env=env,
+        token=token,
+        log=lambda _m: None,
+        check=False,
+    )
+    if rc_head != 0:
+        _run_git(
+            ["checkout", "-B", branch, remote_ref],
+            cwd=workspace,
+            env=env,
+            token=token,
+            log=log,
+            cancel_event=cancel_event,
+        )
+        return True
+
+    rc_anc, _ = _run_git(
+        ["merge-base", "--is-ancestor", remote_ref, "HEAD"],
+        cwd=workspace,
+        env=env,
+        token=token,
+        log=lambda _m: None,
+        check=False,
+    )
+    if rc_anc == 0:
+        log(f"Local {branch} already includes {remote_ref}.")
+        return False
+
+    rc_base, _ = _run_git(
+        ["merge-base", "HEAD", remote_ref],
+        cwd=workspace,
+        env=env,
+        token=token,
+        log=lambda _m: None,
+        check=False,
+    )
+    if rc_base == 0:
+        rebase_args = ["rebase", remote_ref]
+    else:
+        # Fresh local `git init` against an existing remote has no common ancestor;
+        # `-X theirs` keeps local files on add/add collisions while preserving remote-only files.
+        log(
+            f"Local history and {remote_ref} have unrelated roots; "
+            f"rebasing local commits onto {remote_ref}..."
+        )
+        rebase_args = ["rebase", "-X", "theirs", remote_ref]
+
+    rc_reb, out_reb = _run_git(
+        rebase_args,
+        cwd=workspace,
+        env=env,
+        token=token,
+        log=log,
+        cancel_event=cancel_event,
+        check=False,
+    )
+    if rc_reb != 0:
+        _run_git(
+            ["rebase", "--abort"],
+            cwd=workspace,
+            env=env,
+            token=token,
+            log=lambda _m: None,
+            check=False,
+        )
+        raise UploadError(
+            f"Failed to rebase local commits onto {remote_ref} (rebase aborted): {out_reb}"
+        )
+    return True
+
+
+def _push_with_error_handling(
+    workspace: Path,
+    *,
+    branch: str,
+    remote_url: str,
+    used_staging: bool,
+    active_email: str,
+    env: dict[str, str],
+    token: str,
+    log: LogCallback,
+    cancel_event: threading.Event | None = None,
+) -> None:
+    """Push branch to origin and translate known GitHub rejection modes into typed errors."""
+    rc_push, push_out = _run_git(
+        ["push", "-u", "origin", branch],
+        cwd=workspace,
+        env=env,
+        token=token,
+        log=log,
+        cancel_event=cancel_event,
+        check=False,
+    )
+    if rc_push == 0:
+        return
+    if "GH007" in push_out or "email privacy restrictions" in push_out.lower():
+        raise EmailPrivacyError(
+            "GitHub rejected the push (GH007) because the commit author email is private.",
+            workspace_dir=workspace,
+            current_email=active_email,
+        )
+    if _is_non_fast_forward_rejection(push_out):
+        raise RemoteRejectedError(
+            f"Remote branch '{branch}' contains commits not present locally (fetch first / non-fast-forward).",
+            workspace_dir=workspace,
+            branch=branch,
+            remote_url=remote_url,
+            used_staging=used_staging,
+        )
+    raise UploadError(f"git push -u origin {branch} failed (exit {rc_push}): {push_out}")
+
+
+def sync_and_push_branch(
+    workspace: Path,
+    *,
+    remote_url: str,
+    branch: str = "main",
+    github_username: str = "",
+    token: str = "",
+    used_staging: bool = False,
+    log: LogCallback | None = None,
+    cancel_event: threading.Event | None = None,
+) -> UploadResult:
+    """Fetch remote branch, rebase local commits onto it (even across unrelated roots), and push."""
+    emit = log or (lambda _m: None)
+    commands_run: list[str] = []
+    with _AskPassContext(github_username, token) as env:
+        rc_email, out_email = _run_git(
+            ["config", "--get", "user.email"],
+            cwd=workspace,
+            env=env,
+            token=token,
+            log=lambda _m: None,
+            check=False,
+        )
+        active_email = out_email.strip() if rc_email == 0 else ""
+
+        if _sync_remote_branch_in_env(
+            workspace,
+            branch=branch,
+            env=env,
+            token=token,
+            log=emit,
+            cancel_event=cancel_event,
+        ):
+            commands_run.append(f"git pull --rebase origin {branch}")
+
+        _push_with_error_handling(
+            workspace,
+            branch=branch,
+            remote_url=remote_url,
+            used_staging=used_staging,
+            active_email=active_email,
+            env=env,
+            token=token,
+            log=emit,
+            cancel_event=cancel_event,
+        )
+        commands_run.append(f"git push -u origin {branch}")
+
+    return UploadResult(
+        success=True,
+        workspace_dir=workspace,
+        used_staging=used_staging,
+        committed=False,
+        pushed=True,
+        message=f"Successfully synced with origin/{branch} and pushed to {remote_url} ({branch}).",
+        commands_run=commands_run,
+    )
+
+
 def execute_upload(
     request: UploadRequest,
     *,
@@ -503,43 +754,27 @@ def execute_upload(
             commands_run.append(f"git remote add origin {remote_url}")
 
         if request.pull_if_remote_exists:
-            rc_ls, out_ls = _run_git(
-                ["ls-remote", "--heads", "origin", branch],
-                cwd=workspace,
+            if _sync_remote_branch_in_env(
+                workspace,
+                branch=branch,
                 env=env,
                 token=request.token,
                 log=emit,
                 cancel_event=cancel_event,
-                check=False,
-            )
-            if rc_ls == 0 and out_ls.strip():
-                _run_git(
-                    ["pull", "--rebase", "origin", branch],
-                    cwd=workspace,
-                    env=env,
-                    token=request.token,
-                    log=emit,
-                    cancel_event=cancel_event,
-                )
+            ):
                 commands_run.append(f"git pull --rebase origin {branch}")
 
-        rc_push, push_out = _run_git(
-            ["push", "-u", "origin", branch],
-            cwd=workspace,
+        _push_with_error_handling(
+            workspace,
+            branch=branch,
+            remote_url=remote_url,
+            used_staging=use_staging,
+            active_email=active_email,
             env=env,
             token=request.token,
             log=emit,
             cancel_event=cancel_event,
-            check=False,
         )
-        if rc_push != 0:
-            if "GH007" in push_out or "email privacy restrictions" in push_out.lower():
-                raise EmailPrivacyError(
-                    "GitHub rejected the push (GH007) because the commit author email is private.",
-                    workspace_dir=workspace,
-                    current_email=active_email,
-                )
-            raise UploadError(f"git push -u origin {branch} failed (exit {rc_push}): {push_out}")
         commands_run.append(f"git push -u origin {branch}")
 
     return UploadResult(

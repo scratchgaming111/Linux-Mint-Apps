@@ -10,6 +10,9 @@ DIST_DIR="$ROOT_DIR/dist"
 OUTPUT_DEB="$DIST_DIR/${PKG_NAME}_${VERSION}_${ARCH}.deb"
 
 RUST_BIN="$ROOT_DIR/sound-fix/target/release/sound-fix"
+if [ ! -f "$RUST_BIN" ] && [ -f "$ROOT_DIR/debian-pkg/usr/bin/asus-sound-fix" ]; then
+    RUST_BIN="$ROOT_DIR/debian-pkg/usr/bin/asus-sound-fix"
+fi
 CTL_SCRIPT="$ROOT_DIR/src/asus_sound_fix_ctl.py"
 SERVICE_FILE="$ROOT_DIR/systemd/asus-sound-fix.service"
 SLEEP_HOOK="$ROOT_DIR/systemd/system-sleep/asus-sound-fix"
@@ -27,7 +30,12 @@ done
 
 stage_tree() {
     local target_dir="$1"
-    install -Dm755 "$RUST_BIN" "$target_dir/usr/bin/asus-sound-fix"
+    local target_bin="$target_dir/usr/bin/asus-sound-fix"
+    if [ "$(realpath -m "$RUST_BIN")" != "$(realpath -m "$target_bin")" ]; then
+        install -Dm755 "$RUST_BIN" "$target_bin"
+    else
+        chmod 755 "$target_bin"
+    fi
     install -Dm755 "$CTL_SCRIPT" "$target_dir/usr/bin/asus-sound-fix-ctl"
     install -Dm644 "$SERVICE_FILE" "$target_dir/usr/lib/systemd/system/asus-sound-fix.service"
     install -Dm755 "$SLEEP_HOOK" "$target_dir/usr/lib/systemd/system-sleep/asus-sound-fix"

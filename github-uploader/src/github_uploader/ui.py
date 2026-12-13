@@ -44,10 +44,12 @@ from . import __app_name__, __version__
 from .config import ConfigManager, DEFAULT_PROJECTS_DIR, SavedRepo
 from .git_engine import (
     EmailPrivacyError,
+    RemoteRejectedError,
     UploadRequest,
     amend_unpushed_commits_author,
     build_preview_commands,
     execute_upload,
+    sync_and_push_branch,
 )
 from .github_api import (
     GITHUB_TOKEN_NEW_URL,
@@ -1125,6 +1127,15 @@ class MainWindow(QMainWindow):
         def task(emit: Callable[[str], None]) -> Any:
             return execute_upload(request, log=emit, cancel_event=self._cancel_event)
 
+        self._run_upload_task(task, branch=request.branch, dry_run=dry_run)
+
+    def _run_upload_task(
+        self,
+        task: Callable[[Callable[[str], None]], Any],
+        *,
+        branch: str,
+        dry_run: bool = False,
+    ) -> None:
         def done(result: Any) -> None:
             self.progress_bar.setRange(0, 100)
             self.progress_bar.setValue(100)
@@ -1156,11 +1167,61 @@ class MainWindow(QMainWindow):
                         QMessageBox.StandardButton.Yes,
                     )
                     if reply == QMessageBox.StandardButton.Yes:
-                        self._fix_email_and_retry(exc.workspace_dir, noreply, request.branch)
+                        self._fix_email_and_retry(exc.workspace_dir, noreply, branch)
                         return
+            elif isinstance(exc, RemoteRejectedError):
+                reply = QMessageBox.question(
+                    self,
+                    "Remote Branch Already Has Commits",
+                    f"GitHub rejected the push to '{exc.branch}' because the remote repository "
+                    f"already contains commits not present in:\n{exc.workspace_dir}\n\n"
+                    f"Fetch origin/{exc.branch}, rebase your local commit(s) onto it "
+                    f"(preserving remote-only files while keeping your local changes on unrelated-history conflicts), "
+                    f"and retry the push now?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes,
+                )
+                if reply == QMessageBox.StandardButton.Yes:
+                    self._sync_remote_and_retry(
+                        exc.workspace_dir,
+                        remote_url=exc.remote_url,
+                        branch=exc.branch,
+                        used_staging=exc.used_staging,
+                    )
+                    return
             QMessageBox.critical(self, "Upload Failed", str(exc))
 
         self._run_background(task, done, on_fail_exc=fail_exc)
+
+    def _sync_remote_and_retry(
+        self,
+        workspace: Path,
+        *,
+        remote_url: str,
+        branch: str,
+        used_staging: bool,
+    ) -> None:
+        token = "" if self.cfg.auth_mode == "system_git" else self.cfg_mgr.get_token()
+        self._cancel_event = threading.Event()
+        self.upload_btn.setEnabled(False)
+        self.dry_run_btn.setEnabled(False)
+        self.cancel_btn.setEnabled(True)
+        self.progress_bar.setRange(0, 0)
+        self._append_log(f"Syncing {workspace} with origin/{branch} and retrying push...")
+
+        def task(emit: Callable[[str], None]) -> Any:
+            return sync_and_push_branch(
+                workspace,
+                remote_url=remote_url,
+                branch=branch,
+                github_username=self.cfg.github_username,
+                token=token,
+                used_staging=used_staging,
+                log=emit,
+                cancel_event=self._cancel_event,
+            )
+
+        self._run_upload_task(task, branch=branch, dry_run=False)
 
     def _preferred_noreply_email(self) -> str:
         if self.cfg.github_noreply_email:

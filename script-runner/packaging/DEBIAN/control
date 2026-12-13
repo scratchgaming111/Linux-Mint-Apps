@@ -1,0 +1,13 @@
+Package: script-runner
+Version: 1.1.0
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, sudo, dpkg, apt
+Recommends: xdg-utils
+Maintainer: linux <linux@localhost>
+Description: Drag-and-drop runner for .deb, .sh, .run, and Linux scripts
+ Script Runner launches in standard (non-admin) mode so you can immediately
+ drop, inspect, simulate, and run scripts without admin privileges. Whenever
+ elevated privileges are needed, use the Run as Admin button (or Install
+ Admin for .deb packages) to authenticate on demand with sudo.

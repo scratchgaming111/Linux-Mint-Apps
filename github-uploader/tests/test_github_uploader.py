@@ -23,10 +23,13 @@ from github_uploader.config import (
     redact_secrets,
 )
 from github_uploader.git_engine import (
+    RemoteRejectedError,
+    UploadError,
     UploadRequest,
     amend_unpushed_commits_author,
     build_preview_commands,
     execute_upload,
+    sync_and_push_branch,
 )
 from github_uploader.github_api import (
     GitHubApiError,
@@ -336,6 +339,162 @@ class TestGitUploadEngine(unittest.TestCase):
                 text=True,
             ).strip()
             self.assertEqual(author_email, "12345+scratchgaming111@users.noreply.github.com")
+
+    def test_remote_rejected_and_sync_and_push_unrelated_histories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bare = root / "remote.git"
+            subprocess.run(["git", "init", "--bare", str(bare)], check=True, stdout=subprocess.DEVNULL)
+
+            # Seed remote with initial repo contents (including a remote-only LICENSE file)
+            seed = root / "seed"
+            seed.mkdir()
+            (seed / "LICENSE").write_text("MIT\n", encoding="utf-8")
+            (seed / "app.py").write_text("print('v1')\n", encoding="utf-8")
+            (seed / "README.md").write_text("# Apps\n", encoding="utf-8")
+            execute_upload(
+                UploadRequest(
+                    selected_folders=[seed],
+                    remote_url=str(bare),
+                    branch="main",
+                    commit_message="remote init",
+                    mode="direct",
+                    git_user_name="Tester",
+                    git_user_email="tester@example.com",
+                )
+            )
+
+            # Fresh local folder (no .git) with modified app.py and new tool.py
+            local = root / "local"
+            local.mkdir()
+            (local / "app.py").write_text("print('v2')\n", encoding="utf-8")
+            (local / "tool.py").write_text("print('new tool')\n", encoding="utf-8")
+            (local / "README.md").write_text("# Apps\n", encoding="utf-8")
+
+            req = UploadRequest(
+                selected_folders=[local],
+                remote_url=str(bare),
+                branch="main",
+                commit_message="first commit",
+                mode="direct",
+                git_user_name="Tester",
+                git_user_email="tester@example.com",
+                pull_if_remote_exists=False,
+            )
+            with self.assertRaises(RemoteRejectedError) as ctx:
+                execute_upload(req)
+            self.assertEqual(ctx.exception.workspace_dir, local.resolve())
+            self.assertEqual(ctx.exception.branch, "main")
+
+            res = sync_and_push_branch(
+                ctx.exception.workspace_dir,
+                remote_url=ctx.exception.remote_url,
+                branch=ctx.exception.branch,
+                used_staging=ctx.exception.used_staging,
+            )
+            self.assertTrue(res.pushed)
+            self.assertTrue((local / "LICENSE").is_file())
+            self.assertEqual((local / "app.py").read_text(encoding="utf-8"), "print('v2')\n")
+            self.assertTrue((local / "tool.py").is_file())
+
+            # Verify remote now has both commits linearly
+            log_out = subprocess.check_output(
+                ["git", "--git-dir", str(bare), "log", "main", "--oneline"],
+                text=True,
+            )
+            self.assertIn("remote init", log_out)
+            self.assertIn("first commit", log_out)
+
+    def test_pull_if_remote_exists_handles_unrelated_histories_and_aborts_shared_conflict(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bare = root / "remote.git"
+            subprocess.run(["git", "init", "--bare", str(bare)], check=True, stdout=subprocess.DEVNULL)
+
+            seed = root / "seed"
+            seed.mkdir()
+            (seed / "shared.txt").write_text("v1\n", encoding="utf-8")
+            (seed / "remote_only.txt").write_text("keep me\n", encoding="utf-8")
+            execute_upload(
+                UploadRequest(
+                    selected_folders=[seed],
+                    remote_url=str(bare),
+                    branch="main",
+                    commit_message="seed",
+                    mode="direct",
+                    git_user_name="Tester",
+                    git_user_email="tester@example.com",
+                )
+            )
+
+            # Unrelated fresh local repo with pull_if_remote_exists=True
+            fresh = root / "fresh"
+            fresh.mkdir()
+            (fresh / "shared.txt").write_text("v2\n", encoding="utf-8")
+            res = execute_upload(
+                UploadRequest(
+                    selected_folders=[fresh],
+                    remote_url=str(bare),
+                    branch="main",
+                    commit_message="local update",
+                    mode="direct",
+                    create_readme=False,
+                    git_user_name="Tester",
+                    git_user_email="tester@example.com",
+                    pull_if_remote_exists=True,
+                )
+            )
+            self.assertTrue(res.pushed)
+            self.assertTrue((fresh / "remote_only.txt").is_file())
+            self.assertEqual((fresh / "shared.txt").read_text(encoding="utf-8"), "v2\n")
+
+            # Now create a genuine shared-history conflict: update seed (pulling first) and fresh on same line
+            execute_upload(
+                UploadRequest(
+                    selected_folders=[seed],
+                    remote_url=str(bare),
+                    branch="main",
+                    commit_message="seed edit",
+                    mode="direct",
+                    create_readme=False,
+                    git_user_name="Tester",
+                    git_user_email="tester@example.com",
+                    pull_if_remote_exists=True,
+                )
+            )
+            # Change shared.txt on seed and push
+            (seed / "shared.txt").write_text("seed_conflict\n", encoding="utf-8")
+            execute_upload(
+                UploadRequest(
+                    selected_folders=[seed],
+                    remote_url=str(bare),
+                    branch="main",
+                    commit_message="seed conflict",
+                    mode="direct",
+                    create_readme=False,
+                    git_user_name="Tester",
+                    git_user_email="tester@example.com",
+                    pull_if_remote_exists=True,
+                )
+            )
+            # Conflicting edit in fresh (which shares history with bare)
+            (fresh / "shared.txt").write_text("fresh_conflict\n", encoding="utf-8")
+            with self.assertRaises(UploadError):
+                execute_upload(
+                    UploadRequest(
+                        selected_folders=[fresh],
+                        remote_url=str(bare),
+                        branch="main",
+                        commit_message="fresh conflict",
+                        mode="direct",
+                        create_readme=False,
+                        git_user_name="Tester",
+                        git_user_email="tester@example.com",
+                        pull_if_remote_exists=True,
+                    )
+                )
+            # Rebase must have been cleanly aborted
+            self.assertFalse((fresh / ".git" / "rebase-merge").exists())
 
 
 class TestGuiOffscreen(unittest.TestCase):
