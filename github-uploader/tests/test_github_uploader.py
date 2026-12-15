@@ -8,6 +8,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import MagicMock
 
@@ -26,6 +28,7 @@ from github_uploader.git_engine import (
     RemoteRejectedError,
     UploadError,
     UploadRequest,
+    _run_git,
     amend_unpushed_commits_author,
     build_preview_commands,
     execute_upload,
@@ -37,7 +40,7 @@ from github_uploader.github_api import (
     parse_github_link,
     sanitize_repo_name,
 )
-from github_uploader.recommender import recommend_repo_setup
+from github_uploader.recommender import inspect_folder, recommend_repo_setup
 
 
 class TestConfigManager(unittest.TestCase):
@@ -224,6 +227,22 @@ class TestRecommender(unittest.TestCase):
             self.assertFalse(rec_single.is_collection)
             self.assertEqual(rec_single.repo_name, "deb-manager")
             self.assertNotIn("\n*.deb\n", rec_single.gitignore_content)
+
+    def test_inspect_folder_prunes_ignored_directories_and_skips_broken_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            (root / "node_modules" / "pkg").mkdir(parents=True)
+            (root / "node_modules" / "pkg" / "secret.env").write_text("x=1\n", encoding="utf-8")
+            (root / "node_modules" / "pkg" / ".env").write_text("SECRET=1\n", encoding="utf-8")
+            (root / "sub" / ".git" / "objects").mkdir(parents=True)
+            (root / "sub" / ".git" / "objects" / "blob").write_text("data", encoding="utf-8")
+            (root / "main.py").write_text("print(1)\n", encoding="utf-8")
+            (root / "broken_link").symlink_to(root / "does_not_exist")
+
+            summary = inspect_folder(root)
+            self.assertEqual(summary.file_count, 1)
+            self.assertEqual(summary.sensitive_files, [])
+            self.assertEqual(summary.nested_git_dirs, [root / "sub" / ".git"])
 
 
 class TestGitUploadEngine(unittest.TestCase):
@@ -496,6 +515,50 @@ class TestGitUploadEngine(unittest.TestCase):
             # Rebase must have been cleanly aborted
             self.assertFalse((fresh / ".git" / "rebase-merge").exists())
 
+    def test_staging_handles_symlinks_and_run_git_cancels_promptly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bare = root / "remote.git"
+            subprocess.run(["git", "init", "--bare", str(bare)], check=True, stdout=subprocess.DEVNULL)
+
+            f1 = root / "app1"
+            f1.mkdir()
+            (f1 / "main.py").write_text("print(1)\n", encoding="utf-8")
+            (f1 / "dangling").symlink_to(root / "missing_target")
+
+            f2 = root / "app2"
+            f2.mkdir()
+            (f2 / "util.py").write_text("print(2)\n", encoding="utf-8")
+
+            res = execute_upload(
+                UploadRequest(
+                    selected_folders=[f1, f2],
+                    remote_url=str(bare),
+                    branch="main",
+                    commit_message="with symlink",
+                    git_user_name="Tester",
+                    git_user_email="tester@example.com",
+                    staging_root=root / "staging",
+                )
+            )
+            self.assertTrue(res.pushed)
+            self.assertTrue((res.workspace_dir / "app1" / "dangling").is_symlink())
+
+            # Test responsive cancellation even when subprocess emits no stdout
+            cancel_event = threading.Event()
+            threading.Timer(0.15, cancel_event.set).start()
+            t0 = time.monotonic()
+            with self.assertRaises(UploadError):
+                _run_git(
+                    ["-c", "alias.hang=!sleep 5", "hang"],
+                    cwd=root,
+                    env=os.environ.copy(),
+                    token="",
+                    log=lambda _m: None,
+                    cancel_event=cancel_event,
+                )
+            self.assertLess(time.monotonic() - t0, 2.0)
+
 
 class TestGuiOffscreen(unittest.TestCase):
     def test_main_window_folder_add_remove_default_and_preview(self) -> None:
@@ -530,6 +593,31 @@ class TestGuiOffscreen(unittest.TestCase):
             self.assertIn("git remote add origin https://github.com/scratchgaming111/Linux-Mint-Apps.git", preview_text)
             self.assertIn("git push -u origin main", preview_text)
             win.close()
+        app.processEvents()
+
+    def test_close_window_while_background_thread_running_does_not_abort(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtCore import QTimer
+        from PyQt6.QtWidgets import QApplication
+        from github_uploader.ui import MainWindow
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg_mgr = ConfigManager(config_path=tmp_path / "config.json", allow_keyring=False)
+            cfg_mgr.config.source_folders = [str(tmp_path)]
+
+            win = MainWindow(config_manager=cfg_mgr)
+            win.show()
+
+            def start_bg() -> None:
+                win._run_background(lambda _log: time.sleep(0.35), lambda _res: None)
+
+            QTimer.singleShot(20, start_bg)
+            QTimer.singleShot(80, win.close)
+            QTimer.singleShot(2000, app.quit)
+            app.exec()
+            self.assertEqual(win._threads, [])
         app.processEvents()
 
 

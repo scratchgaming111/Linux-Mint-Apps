@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Face ID Login
+GenericName=Face ID Authentication Manager
+Comment=Set up, test, and manage local Face ID login with custom threshold and camera distance
+Exec=/usr/bin/face-id-login
+Icon=face-id-login
+Terminal=false
+Type=Application
+Categories=Projects;
+Keywords=face;faceid;login;pam;biometric;camera;auth;projects;
+StartupNotify=true

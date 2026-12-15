@@ -549,7 +549,8 @@ class CliParityTests(unittest.TestCase):
                     self.assertEqual(cli_main(["cleanup-old", "--yes"]), 0)
                 self.assertFalse(d_old.exists())
 
-            with mock.patch("deb_manager.__main__.remove_packages") as rem_mock:
+            with mock.patch("deb_manager.__main__.is_guard_configured", return_value=False), \
+                 mock.patch("deb_manager.__main__.remove_packages") as rem_mock:
                 rem_mock.return_value = mock.Mock(success=True)
                 self.assertEqual(cli_main(["remove", "cli-app", "--sudo"]), 0)
                 rem_mock.assert_called_once()
@@ -676,6 +677,502 @@ class GuiVisibilityTests(unittest.TestCase):
         self.assertEqual(results["after_uninstall"], {"/tmp/keep.deb"})
         self.assertEqual(results["after_select_all"], {"/tmp/removed.deb", "/tmp/keep.deb"})
         self.assertIn(results["inbox_dir"], results["copy_label"])
+
+
+class DependenciesAndElevationTests(unittest.TestCase):
+    def test_parse_deb_depends_and_scan_project_and_system_upgrades(self) -> None:
+        from deb_manager.deps import (
+            STATUS_MISSING,
+            STATUS_UP_TO_DATE,
+            STATUS_UPGRADABLE,
+            parse_deb_depends,
+            scan_dependencies,
+        )
+
+        groups = parse_deb_depends("python3 (>= 3.10), python3-opencv, pkexec | policykit-1, ${misc:Depends}")
+        self.assertEqual(len(groups), 3)
+        self.assertEqual(groups[0], [("python3", ">= 3.10")])
+        self.assertEqual(groups[2], [("pkexec", ""), ("policykit-1", "")])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proj_ctrl = root / "my-proj" / "packaging" / "DEBIAN" / "control"
+            proj_ctrl.parent.mkdir(parents=True)
+            proj_ctrl.write_text(
+                "Package: my-proj\nVersion: 1.0\nDepends: python3 (>= 3.10), missing-pkg, pkexec | policykit-1\n",
+                encoding="utf-8",
+            )
+            cfg = AppConfig(watched_folders=[str(root)])
+            fake_apt = {
+                "python3": (True, "3.12.3-0", "3.12.3-0", False),
+                "missing-pkg": (False, "", "2.1.0", False),
+                "policykit-1": (True, "124-2", "124-2", False),
+                "libssl3t64": (True, "3.0.13-1", "3.0.13-2", True),
+            }
+            res = scan_dependencies(cfg, apt_status_override=fake_apt)
+            by_name = {item.name: item for item in res.items}
+
+            self.assertEqual(by_name["missing-pkg"].status, STATUS_MISSING)
+            self.assertEqual(by_name["missing-pkg"].available_version, "2.1.0")
+            self.assertEqual(by_name["missing-pkg"].projects, ["my-proj"])
+            self.assertTrue(by_name["missing-pkg"].requires_admin)
+
+            # Alternative pkexec|policykit-1 satisfied by installed policykit-1
+            self.assertEqual(by_name["policykit-1"].status, STATUS_UP_TO_DATE)
+            # System upgradable package detected
+            self.assertEqual(by_name["libssl3t64"].status, STATUS_UPGRADABLE)
+            self.assertEqual(by_name["libssl3t64"].source_scope, "System")
+            self.assertTrue(by_name["libssl3t64"].requires_admin)
+
+    def test_admin_password_pipe_and_upgrade_dependencies(self) -> None:
+        import io
+        from deb_manager.deps import DependencyItem, STATUS_UPGRADABLE
+        from deb_manager.installer import upgrade_dependencies, verify_admin_password
+
+        with mock.patch("deb_manager.installer.os.geteuid", return_value=1000):
+            with mock.patch("deb_manager.installer.subprocess.run") as run_mock:
+                run_mock.return_value = mock.Mock(returncode=0)
+                ok, _msg = verify_admin_password("secret-pw")
+                self.assertTrue(ok)
+                self.assertEqual(run_mock.call_args.args[0], ["sudo", "-S", "-k", "-v", "-p", ""])
+                self.assertEqual(run_mock.call_args.kwargs["input"], "secret-pw\n")
+
+            fake_proc_local = mock.Mock()
+            fake_proc_local.stdin = io.StringIO()
+            fake_proc_local.stdout = io.StringIO("updated lodash\n")
+            fake_proc_local.wait.return_value = 0
+
+            fake_proc_apt = mock.Mock()
+            fake_proc_apt.stdin = io.StringIO()
+            fake_proc_apt.stdout = io.StringIO("Setting up libssl3t64...\n")
+            fake_proc_apt.wait.return_value = 0
+
+            with tempfile.TemporaryDirectory() as tmp:
+                local_dep = DependencyItem(
+                    key="npm:app:lodash",
+                    name="lodash",
+                    ecosystem="npm",
+                    source_scope="Project",
+                    project_dir=Path(tmp),
+                    status=STATUS_UPGRADABLE,
+                    requires_admin=False,
+                )
+                with mock.patch(
+                    "deb_manager.installer.subprocess.Popen",
+                    side_effect=[fake_proc_local, fake_proc_apt],
+                ) as popen_mock:
+                    res = upgrade_dependencies(
+                        ["libssl3t64"],
+                        local_items=[local_dep],
+                        use_pkexec=False,
+                        admin_password="my-pw",
+                    )
+                self.assertTrue(res.success)
+                self.assertEqual(popen_mock.call_count, 2)
+                local_cmd = popen_mock.call_args_list[0].args[0]
+                apt_cmd = popen_mock.call_args_list[1].args[0]
+                self.assertEqual(local_cmd, ["npm", "update", "lodash"])
+                self.assertEqual(apt_cmd[:4], ["sudo", "-S", "-k", "-p"])
+                self.assertIn("libssl3t64", apt_cmd)
+
+    def test_dependencies_tab_present_in_gui(self) -> None:
+        try:
+            import gi
+
+            gi.require_version("Gtk", "3.0")
+            from gi.repository import Gio, GLib, Gtk
+        except (ImportError, ValueError) as exc:
+            self.skipTest(f"GTK 3 unavailable: {exc}")
+
+        ok, _ = Gtk.init_check(None)
+        if not ok:
+            self.skipTest("No graphical display available for GTK 3 test")
+
+        from deb_manager.deps import DependencyScanResult
+        from deb_manager.gui import DebManagerApp
+        from deb_manager.scanner import ScanResult
+
+        app = DebManagerApp()
+        app.set_flags(Gio.ApplicationFlags.NON_UNIQUE)
+        observed = {}
+
+        def check_and_quit() -> bool:
+            win = app.props.active_window
+            if win is not None:
+                if win.is_busy or win._dep_scan_in_progress:
+                    return True
+                observed["num_pages"] = win.notebook.get_n_pages()
+                observed["tab1_label"] = win.notebook.get_tab_label_text(
+                    win.notebook.get_nth_page(1)
+                )
+                observed["auth_mode"] = win.dep_auth_combo.get_active_id()
+                observed["log_idx"] = win.log_tab_index
+                observed["has_all_in_one"] = hasattr(win, "all_in_one_btn")
+                observed["all_in_one_sensitive_when_zero"] = win.all_in_one_btn.get_sensitive()
+                observed["dep_all_sensitive_when_zero"] = win.dep_upgrade_all_btn.get_sensitive()
+                observed["dep_preview_sensitive_when_zero"] = win.dep_preview_btn.get_sensitive()
+                observed["removal_hidden"] = not win.removal_panel.get_visible()
+                observed["dep_removal_hidden"] = not win.dep_removal_panel.get_visible()
+            app.quit()
+            return False
+
+        GLib.timeout_add(150, check_and_quit)
+        with mock.patch("deb_manager.gui.scan_deb_packages", return_value=ScanResult()), \
+             mock.patch("deb_manager.gui.scan_dependencies", return_value=DependencyScanResult()):
+            app.run(None)
+
+        self.assertEqual(observed["num_pages"], 4)
+        self.assertEqual(observed["tab1_label"], "Update Manager & Dependencies")
+        self.assertEqual(observed["auth_mode"], "password_prompt")
+        self.assertEqual(observed["log_idx"], 3)
+        self.assertTrue(observed["has_all_in_one"])
+        self.assertTrue(observed["all_in_one_sensitive_when_zero"])
+        self.assertTrue(observed["dep_all_sensitive_when_zero"])
+        self.assertTrue(observed["dep_preview_sensitive_when_zero"])
+        self.assertTrue(observed["removal_hidden"])
+        self.assertTrue(observed["dep_removal_hidden"])
+
+    def test_update_manager_categories_and_all_in_one_upgrade(self) -> None:
+        import io
+        from deb_manager.deps import DependencyItem, STATUS_UPGRADABLE, scan_dependencies
+        from deb_manager.installer import run_all_in_one_upgrade
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            deb_file = root / "app_1.0.0_all.deb"
+            deb_file.write_bytes(b"fake")
+
+            cfg = AppConfig(watched_folders=[str(root)])
+            fake_apt = {
+                "linux-image-6.8.0-generic": (True, "6.8.0-1", "6.8.0-2", True),
+                "openssl": (True, "3.0.1", "3.0.2", True),
+            }
+            fake_fp = [
+                DependencyItem(
+                    key="flatpak:user:com.example.App:stable",
+                    name="Example App",
+                    ecosystem="flatpak",
+                    source_scope="Flatpak",
+                    status=STATUS_UPGRADABLE,
+                    requires_admin=False,
+                    category="flatpak",
+                    flatpak_scope="user",
+                    flatpak_ref="com.example.App",
+                )
+            ]
+            scan_res = scan_dependencies(cfg, apt_status_override=fake_apt, flatpak_override=fake_fp)
+            by_name = {i.name: i for i in scan_res.items}
+            self.assertEqual(by_name["linux-image-6.8.0-generic"].category, "kernel")
+            self.assertEqual(scan_res.kernel_count, 1)
+            self.assertEqual(scan_res.flatpak_count, 1)
+
+            calls = []
+
+            def fake_popen(cmd, **_kw):
+                calls.append(cmd)
+                p = mock.Mock()
+                p.stdin = io.StringIO()
+                p.stdout = io.StringIO("ok\n")
+                p.wait.return_value = 0
+                return p
+
+            with mock.patch("deb_manager.installer.os.geteuid", return_value=1000), \
+                 mock.patch("deb_manager.installer.subprocess.Popen", side_effect=fake_popen):
+                res = run_all_in_one_upgrade(
+                    deb_paths=[deb_file],
+                    apt_packages=["linux-image-6.8.0-generic"],
+                    flatpak_items=fake_fp,
+                    local_items=[],
+                    run_autoremove=True,
+                    use_pkexec=False,
+                    admin_password="pw",
+                )
+            self.assertTrue(res.success)
+            # 1: .deb install, 2: apt install, 3: user flatpak update, 4: autoremove
+            self.assertEqual(len(calls), 4)
+            self.assertIn("--reinstall", calls[0])
+            self.assertIn("linux-image-6.8.0-generic", calls[1])
+            self.assertEqual(calls[2], ["flatpak", "update", "-y", "--noninteractive", "--user", "com.example.App"])
+            self.assertIn("autoremove", calls[3])
+
+
+class DeleteGuardTests(unittest.TestCase):
+    def test_generated_guard_password_hidden_txt_and_verification(self) -> None:
+        from deb_manager.__main__ import main as cli_main
+        from deb_manager.guard import (
+            ensure_guard_initialized,
+            initialize_guard,
+            is_guard_configured,
+            verify_guard_password,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_home = tmp_path / "home"
+            (fake_home / ".local" / "share").mkdir(parents=True)
+            guard_file = tmp_path / "config" / "delete_guard.json"
+
+            self.assertFalse(is_guard_configured(guard_file))
+            hidden_txt = initialize_guard(guard_path=guard_file, base_home=fake_home)
+
+            # Created in a randomized hidden directory ending in .txt
+            self.assertTrue(hidden_txt.is_file())
+            self.assertEqual(hidden_txt.suffix, ".txt")
+            self.assertTrue(hidden_txt.parent.name.startswith("."))
+            self.assertTrue(hidden_txt.parent.parent.name.startswith("."))
+
+            # Guard JSON stores salted hash, never plaintext password or hidden file path
+            guard_raw = guard_file.read_text(encoding="utf-8")
+            pw = hidden_txt.read_text(encoding="utf-8").strip().splitlines()[-1].strip()
+            self.assertGreaterEqual(len(pw), 20)
+            self.assertNotIn(pw, guard_raw)
+            self.assertNotIn(str(hidden_txt), guard_raw)
+
+            self.assertTrue(is_guard_configured(guard_file))
+            self.assertTrue(verify_guard_password(pw, guard_path=guard_file))
+            self.assertFalse(verify_guard_password("wrong-password", guard_path=guard_file))
+
+            # ensure_guard_initialized does not overwrite an existing guard
+            self.assertFalse(ensure_guard_initialized(guard_path=guard_file, base_home=fake_home))
+
+            # CLI remove blocks wrong guard password and accepts the hidden .txt password
+            with mock.patch("deb_manager.__main__.is_guard_configured", return_value=True), \
+                 mock.patch(
+                     "deb_manager.__main__.verify_guard_password",
+                     side_effect=lambda cand: verify_guard_password(cand, guard_path=guard_file),
+                 ), \
+                 mock.patch("deb_manager.__main__.remove_packages") as rem_mock:
+                rem_mock.return_value = mock.Mock(success=True)
+                self.assertEqual(
+                    cli_main(["remove", "face-id-login", "--guard-password", "wrong"]),
+                    1,
+                )
+                rem_mock.assert_not_called()
+
+                self.assertEqual(
+                    cli_main(["remove", "face-id-login", "--guard-password", pw]),
+                    0,
+                )
+                rem_mock.assert_called_once()
+
+                # Protected app (deb-manager) cannot be deleted even with password, only upgraded
+                err_buf = io.StringIO()
+                with mock.patch("sys.stderr", err_buf):
+                    rc_prot = cli_main(["remove", "deb-manager", "--guard-password", pw])
+                self.assertEqual(rc_prot, 1)
+                self.assertIn("protected", err_buf.getvalue().lower())
+
+        control_text = Path(__file__).resolve().parents[1].joinpath("packaging/DEBIAN/control").read_text(encoding="utf-8")
+        self.assertIn("Protected: yes", control_text)
+
+    def test_no_remove_blocks_apt_removals_during_install(self) -> None:
+        from deb_manager.installer import simulate_install_packages
+
+        with tempfile.TemporaryDirectory() as tmp:
+            deb = _build_test_deb(Path(tmp), "safe-app", "1.0.0")
+            fake_proc = subprocess.CompletedProcess(
+                args=["/usr/bin/apt-get"],
+                returncode=0,
+                stdout="The following packages will be REMOVED:\n  face-id-login\n",
+                stderr="",
+            )
+            with mock.patch("subprocess.run", return_value=fake_proc) as run_mock:
+                res = simulate_install_packages([deb])
+            self.assertFalse(res.success)
+            self.assertIn("--no-remove", run_mock.call_args.args[0])
+            self.assertIn("blocked", res.message.lower())
+
+
+class SystemWideUpgradeTests(unittest.TestCase):
+    def test_scan_snap_and_fwupd_updates(self) -> None:
+        from deb_manager.deps import scan_dependencies, scan_fwupd_updates, scan_snap_updates
+
+        snap_out = (
+            "Name     Version   Rev   Size    Publisher   Notes\n"
+            "firefox  134.0     5432  270MB   mozilla**   -\n"
+        )
+        fwupd_json = json.dumps(
+            {
+                "Devices": [
+                    {
+                        "Name": "System Firmware",
+                        "DeviceId": "dev-1",
+                        "Version": "1.0.0",
+                        "Releases": [{"Version": "1.0.1"}],
+                    }
+                ]
+            }
+        )
+
+        with mock.patch("deb_manager.deps.shutil.which", return_value="/usr/bin/snap"), \
+             mock.patch(
+                 "deb_manager.deps.subprocess.run",
+                 return_value=subprocess.CompletedProcess(["snap"], 0, snap_out, ""),
+             ):
+            snaps = scan_snap_updates()
+        self.assertEqual(len(snaps), 1)
+        self.assertEqual(snaps[0].name, "firefox")
+        self.assertEqual(snaps[0].ecosystem, "snap")
+
+        with mock.patch("deb_manager.deps.shutil.which", return_value="/usr/bin/fwupdmgr"), \
+             mock.patch(
+                 "deb_manager.deps.subprocess.run",
+                 return_value=subprocess.CompletedProcess(["fwupdmgr"], 0, fwupd_json, ""),
+             ):
+            fws = scan_fwupd_updates()
+        self.assertEqual(len(fws), 1)
+        self.assertEqual(fws[0].name, "System Firmware")
+        self.assertEqual(fws[0].available_version, "1.0.1")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = AppConfig(watched_folders=[tmp])
+            res = scan_dependencies(
+                cfg,
+                apt_status_override={"curl": (True, "8.5.0-1", "8.5.0-2", True)},
+                flatpak_override=[],
+                snap_override=snaps,
+                fwupd_override=fws,
+            )
+            self.assertEqual(res.snap_count, 1)
+            self.assertEqual(res.fwupd_count, 1)
+            self.assertEqual(res.upgradable_count, 3)
+
+    def test_simulate_and_run_full_system_upgrade(self) -> None:
+        from deb_manager.installer import (
+            run_all_in_one_upgrade,
+            simulate_system_upgrade,
+            upgrade_system_apt,
+        )
+
+        sim_proc = subprocess.CompletedProcess(
+            ["/usr/bin/apt-get", "-s", "upgrade", "--with-new-pkgs"],
+            0,
+            "1 upgraded, 0 newly installed, 0 to remove.\n",
+            "",
+        )
+        with mock.patch("deb_manager.installer.subprocess.run", return_value=sim_proc) as run_mock:
+            sim = simulate_system_upgrade(full_upgrade=False)
+        self.assertTrue(sim.success)
+        self.assertEqual(run_mock.call_args.args[0], ["/usr/bin/apt-get", "-s", "upgrade", "--with-new-pkgs"])
+
+        calls = []
+
+        def fake_popen(cmd, **_kw):
+            calls.append(cmd)
+            p = mock.Mock()
+            p.stdin = io.StringIO()
+            p.stdout = io.StringIO("ok\n")
+            p.wait.return_value = 0
+            return p
+
+        with mock.patch("deb_manager.installer.os.geteuid", return_value=1000), \
+             mock.patch("deb_manager.installer.subprocess.Popen", side_effect=fake_popen):
+            upg_res = upgrade_system_apt(full_upgrade=True, use_pkexec=False, admin_password="pw")
+        self.assertTrue(upg_res.success)
+        self.assertIn("dist-upgrade", calls[0])
+
+        calls.clear()
+        with mock.patch("deb_manager.installer.os.geteuid", return_value=1000), \
+             mock.patch("deb_manager.installer.subprocess.Popen", side_effect=fake_popen), \
+             mock.patch("deb_manager.installer.shutil.which", return_value="/usr/bin/tool"), \
+             mock.patch("deb_manager.installer._has_flatpak_apps", side_effect=[True, True]):
+            all_res = run_all_in_one_upgrade(
+                deb_paths=[],
+                apt_packages=[],
+                run_autoremove=True,
+                use_pkexec=False,
+                admin_password="pw",
+                refresh_sources=True,
+                upgrade_system_apt_all=True,
+                full_upgrade=False,
+                upgrade_all_flatpaks=True,
+                upgrade_all_snaps=True,
+                upgrade_firmware=True,
+            )
+        self.assertTrue(all_res.success)
+        flat_cmds = [" ".join(c) for c in calls]
+        self.assertTrue(any("/usr/bin/apt-get update" in c for c in flat_cmds))
+        self.assertTrue(any("/usr/bin/apt-get upgrade -y --with-new-pkgs" in c for c in flat_cmds))
+        self.assertTrue(any("flatpak update -y --noninteractive --user" in c for c in flat_cmds))
+        self.assertTrue(any("flatpak update -y --noninteractive --system" in c for c in flat_cmds))
+        self.assertTrue(any("snap refresh" in c for c in flat_cmds))
+        self.assertTrue(any("fwupdmgr update -y" in c for c in flat_cmds))
+        self.assertTrue(any("/usr/bin/apt-get autoremove -y" in c for c in flat_cmds))
+
+    def test_cli_scan_system_refresh_and_upgrade(self) -> None:
+        from deb_manager.deps import DependencyItem, DependencyScanResult, STATUS_UPGRADABLE
+        from deb_manager.installer import ActionResult
+        from deb_manager.scanner import ScanResult
+
+        fake_dep_res = DependencyScanResult(
+            items=[
+                DependencyItem(
+                    key="apt:curl",
+                    name="curl",
+                    ecosystem="apt-system",
+                    source_scope="System",
+                    projects=["System (APT)"],
+                    installed_version="8.5.0-1",
+                    available_version="8.5.0-2",
+                    status=STATUS_UPGRADABLE,
+                    requires_admin=True,
+                    category="security",
+                )
+            ],
+            upgradable_count=1,
+            security_count=1,
+            admin_needed_count=1,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = AppConfig(watched_folders=[tmp])
+            with mock.patch("deb_manager.__main__.ensure_dirs"), \
+                 mock.patch("deb_manager.__main__.load_config", return_value=cfg), \
+                 mock.patch("deb_manager.__main__.scan_deb_packages", return_value=ScanResult()), \
+                 mock.patch("deb_manager.__main__.scan_dependencies", return_value=fake_dep_res):
+                out = io.StringIO()
+                with mock.patch("sys.stdout", out):
+                    rc = cli_main(["scan", "--system", "--json"])
+                self.assertEqual(rc, 0)
+                parsed = json.loads(out.getvalue())
+                self.assertEqual(parsed["system_summary"]["security_count"], 1)
+                self.assertEqual(parsed["system_updates"][0]["name"], "curl")
+
+                with mock.patch(
+                    "deb_manager.__main__.refresh_apt_cache",
+                    return_value=ActionResult(True, 0, "ok"),
+                ) as ref_mock:
+                    out_ref = io.StringIO()
+                    with mock.patch("sys.stdout", out_ref):
+                        rc_ref = cli_main(["refresh", "--sudo"])
+                    self.assertEqual(rc_ref, 0)
+                    self.assertFalse(ref_mock.call_args.kwargs["use_pkexec"])
+
+                with mock.patch(
+                    "deb_manager.__main__.simulate_system_upgrade",
+                    return_value=ActionResult(True, 0, "ok", output="Inst curl\n"),
+                ) as sim_mock:
+                    out_dry = io.StringIO()
+                    with mock.patch("sys.stdout", out_dry):
+                        rc_dry = cli_main(["upgrade", "--dry-run"])
+                    self.assertEqual(rc_dry, 0)
+                    sim_mock.assert_called_once_with(full_upgrade=False)
+
+                with mock.patch(
+                    "deb_manager.__main__.run_all_in_one_upgrade",
+                    return_value=ActionResult(True, 0, "done"),
+                ) as upg_mock:
+                    rc_upg = cli_main(
+                        ["upgrade", "--yes", "--refresh", "--full-upgrade", "--firmware", "--autoremove", "--sudo"]
+                    )
+                    self.assertEqual(rc_upg, 0)
+                    kw = upg_mock.call_args.kwargs
+                    self.assertTrue(kw["refresh_sources"])
+                    self.assertTrue(kw["upgrade_system_apt_all"])
+                    self.assertTrue(kw["full_upgrade"])
+                    self.assertTrue(kw["upgrade_firmware"])
+                    self.assertTrue(kw["run_autoremove"])
+                    self.assertFalse(kw["use_pkexec"])
 
 
 if __name__ == "__main__":

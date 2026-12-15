@@ -1,0 +1,13 @@
+Package: face-id-login
+Version: 1.0.0
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.10), python3-opencv, python3-numpy, python3-pyqt6, python3-pam, libpam-modules, libpam-runtime
+Recommends: pkexec | policykit-1
+Maintainer: linux <linux@localhost>
+Description: Local Face ID login authentication and manager for Linux
+ Provides local facial recognition login and unlock integration via PAM
+ (LightDM, Cinnamon screensaver, sudo, and Polkit) using OpenCV YuNet and
+ SFace neural models, with password-gated management, custom threshold and
+ camera distance gating, profile creation/deletion, and live testing.

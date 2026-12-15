@@ -1,0 +1,201 @@
+"""Unit and GUI integration tests for Face ID Login."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SRC_DIR = Path(__file__).resolve().parents[1] / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from face_id_login.auth import is_pam_service_allowed
+from face_id_login.camera import list_cameras
+from face_id_login.config import AppConfig, FaceProfile, UserStore
+from face_id_login.matcher import (
+    calibrate_focal_scale,
+    cosine_similarity,
+    estimate_distance_cm,
+    evaluate_face_match,
+    normalize_vector,
+)
+from face_id_login.pam_auth import authenticate_pam_env
+
+
+class MatcherTests(unittest.TestCase):
+    def test_distance_estimation_and_calibration(self) -> None:
+        # Frame width 640, eyes 63px apart -> ~50 cm at 65 deg FOV
+        dist = estimate_distance_cm(
+            frame_width=640,
+            right_eye=(288.5, 220.0),
+            left_eye=(351.5, 220.0),
+            face_width_px=140.0,
+        )
+        self.assertGreater(dist, 40.0)
+        self.assertLess(dist, 60.0)
+
+        # Calibrate so that exact eye spacing corresponds to 40.0 cm
+        scale = calibrate_focal_scale(
+            known_distance_cm=40.0,
+            right_eye=(288.5, 220.0),
+            left_eye=(351.5, 220.0),
+            face_width_px=140.0,
+            frame_width=640,
+        )
+        calibrated = estimate_distance_cm(
+            frame_width=640,
+            right_eye=(288.5, 220.0),
+            left_eye=(351.5, 220.0),
+            face_width_px=140.0,
+            focal_scale=scale,
+        )
+        self.assertAlmostEqual(calibrated, 40.0, places=0)
+
+    def test_evaluate_face_match_threshold_and_distance(self) -> None:
+        base = normalize_vector([1.0, 0.5, 0.25, 0.0])
+        profile = FaceProfile.create("Primary", [base], avg_distance_cm=50.0)
+
+        # Exact match inside distance range
+        ok = evaluate_face_match(base, 50.0, [profile], threshold=0.38, distance_enabled=True, min_distance_cm=20.0, max_distance_cm=85.0)
+        self.assertTrue(ok.matched)
+        self.assertTrue(ok.threshold_ok)
+        self.assertTrue(ok.distance_ok)
+
+        # Too close -> fails distance gate
+        too_close = evaluate_face_match(base, 14.0, [profile], threshold=0.38, distance_enabled=True, min_distance_cm=20.0, max_distance_cm=85.0)
+        self.assertFalse(too_close.matched)
+        self.assertTrue(too_close.threshold_ok)
+        self.assertFalse(too_close.distance_ok)
+
+        # Too far -> fails distance gate
+        too_far = evaluate_face_match(base, 110.0, [profile], threshold=0.38, distance_enabled=True, min_distance_cm=20.0, max_distance_cm=85.0)
+        self.assertFalse(too_far.matched)
+        self.assertFalse(too_far.distance_ok)
+
+        # Distance disabled -> matches even at 110 cm
+        no_dist_gate = evaluate_face_match(base, 110.0, [profile], threshold=0.38, distance_enabled=False, min_distance_cm=20.0, max_distance_cm=85.0)
+        self.assertTrue(no_dist_gate.matched)
+
+        # Different vector below threshold -> fails threshold gate
+        other = normalize_vector([0.0, 0.0, 0.1, 1.0])
+        no_match = evaluate_face_match(other, 50.0, [profile], threshold=0.38, distance_enabled=True, min_distance_cm=20.0, max_distance_cm=85.0)
+        self.assertFalse(no_match.matched)
+        self.assertFalse(no_match.threshold_ok)
+
+        # Disabled profile -> never matches
+        profile.enabled = False
+        disabled = evaluate_face_match(base, 50.0, [profile], threshold=0.38, distance_enabled=True, min_distance_cm=20.0, max_distance_cm=85.0)
+        self.assertFalse(disabled.matched)
+
+    def test_cosine_similarity_bounds(self) -> None:
+        v = [3.0, 4.0]
+        self.assertAlmostEqual(cosine_similarity(v, v), 1.0, places=5)
+        self.assertAlmostEqual(cosine_similarity([1.0, 0.0], [0.0, 1.0]), 0.0, places=5)
+
+
+class ConfigAndAuthTests(unittest.TestCase):
+    def test_user_store_crud_and_permissions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "face-id-login"
+            store = UserStore(base_dir=data_dir)
+            cfg = AppConfig(threshold=0.44, min_distance_cm=90.0, max_distance_cm=30.0)
+            saved = store.save_config(cfg)
+            # min/max swapped cleanly when inverted
+            self.assertEqual(saved.min_distance_cm, 30.0)
+            self.assertEqual(saved.max_distance_cm, 90.0)
+            self.assertEqual(store.load_config().threshold, 0.44)
+
+            p1 = FaceProfile.create("Desk", [[0.1, 0.2, 0.3]], avg_distance_cm=45.0)
+            store.add_profile(p1)
+            self.assertEqual(len(store.load_profiles()), 1)
+
+            store.set_profile_enabled(p1.id, False)
+            self.assertFalse(store.load_profiles()[0].enabled)
+
+            store.delete_profile(p1.id)
+            self.assertEqual(len(store.load_profiles()), 0)
+            self.assertTrue(store.is_safe_for_pam())
+
+            os.chmod(data_dir, 0o777)
+            self.assertFalse(store.is_safe_for_pam())
+
+    def test_pam_service_rules_and_fast_fail(self) -> None:
+        cfg = AppConfig(enabled=True)
+        self.assertFalse(is_pam_service_allowed("face-id-login-app", cfg))
+        self.assertFalse(is_pam_service_allowed("chfn", cfg))
+        self.assertFalse(is_pam_service_allowed("sshd", cfg))
+        self.assertTrue(is_pam_service_allowed("lightdm", cfg))
+        self.assertTrue(is_pam_service_allowed("cinnamon-screensaver", cfg))
+        self.assertTrue(is_pam_service_allowed("sudo", cfg))
+        self.assertTrue(is_pam_service_allowed("polkit-1", cfg))
+
+        # PAM helper must immediately fail on SSH or app gate
+        self.assertEqual(authenticate_pam_env({"PAM_TYPE": "auth", "PAM_USER": "linux", "PAM_SERVICE": "face-id-login-app"}), 1)
+        self.assertEqual(authenticate_pam_env({"PAM_TYPE": "auth", "PAM_USER": "linux", "PAM_SERVICE": "lightdm", "PAM_RHOST": "10.0.0.5"}), 1)
+        self.assertEqual(authenticate_pam_env({"PAM_TYPE": "account", "PAM_USER": "linux", "PAM_SERVICE": "lightdm"}), 1)
+
+    def test_camera_discovery(self) -> None:
+        cams = list_cameras()
+        # No duplicate index=1 metadata nodes
+        paths = [c.path for c in cams]
+        self.assertEqual(len(paths), len(set(paths)))
+
+
+class GuiOffscreenTests(unittest.TestCase):
+    def test_password_gate_and_setup_first_routing(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        from face_id_login.gui import MainWindow
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            win = MainWindow(username="linux")
+            win.store = UserStore(base_dir=Path(tmp) / "store")
+            win.create_page.store = win.store
+            win.profiles_page.store = win.store
+            win.test_page.store = win.store
+            win.settings_page.store = win.store
+
+            # Starts on Password Gate
+            self.assertEqual(win.root_stack.currentIndex(), 0)
+            win.gate.password_edit.setText("")
+            win.gate._attempt_unlock()
+            self.assertEqual(win.root_stack.currentIndex(), 0)
+
+            # Once unlocked with 0 profiles -> routes straight to Setup Face ID First (tab index 0)
+            win._on_unlocked()
+            self.assertEqual(win.root_stack.currentIndex(), 1)
+            self.assertEqual(win.tab_stack.currentIndex(), 0)
+            self.assertIn("Setup Your Face ID First", win.create_page.banner_title.text())
+
+            # Cleanly deactivate camera timers
+            win.create_page.deactivate()
+
+            # Save custom threshold & distance in settings
+            win.switch_tab("settings")
+            self.assertEqual(win.tab_stack.currentIndex(), 3)
+            win.settings_page.thresh_spin.setValue(0.47)
+            win.settings_page.min_dist_spin.setValue(25.0)
+            win.settings_page.max_dist_spin.setValue(75.0)
+            win.settings_page.save()
+
+            loaded = win.store.load_config()
+            self.assertAlmostEqual(loaded.threshold, 0.47, places=2)
+            self.assertEqual(loaded.min_distance_cm, 25.0)
+            self.assertEqual(loaded.max_distance_cm, 75.0)
+
+            # With an existing profile, unlocking routes to Manage Face IDs (tab index 1)
+            win.store.add_profile(FaceProfile.create("Test", [[0.5, 0.5]], 45.0))
+            win._lock_app()
+            self.assertEqual(win.root_stack.currentIndex(), 0)
+            win._on_unlocked()
+            self.assertEqual(win.tab_stack.currentIndex(), 1)
+            win.close()
+        app.processEvents()
+
+
+if __name__ == "__main__":
+    unittest.main()

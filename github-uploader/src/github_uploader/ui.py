@@ -8,8 +8,8 @@ import subprocess
 import threading
 from typing import Any, Callable
 
-from PyQt6.QtCore import QObject, Qt, QThread, QUrl, pyqtSignal
-from PyQt6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent, QFont
+from PyQt6.QtCore import QObject, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QCloseEvent, QDesktopServices, QDragEnterEvent, QDropEvent, QFont
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -124,6 +124,8 @@ class MainWindow(QMainWindow):
         self.cfg_mgr = config_manager or ConfigManager()
         self.cfg = self.cfg_mgr.config
         self._threads: list[tuple[QThread, WorkerTask]] = []
+        self._closing: bool = False
+        self._deferred_close: bool = False
         self._cancel_event: threading.Event | None = None
         self._oauth_stop_event: threading.Event | None = None
         self._account_repos: list[RepoInfo] = []
@@ -698,6 +700,7 @@ class MainWindow(QMainWindow):
 
     def _refresh_project_tree(self) -> None:
         self._populating_tree = True
+        self._current_recommendation = None
         self.project_tree.clear()
         for folder_str in self.cfg.source_folders:
             root_path = Path(folder_str)
@@ -740,6 +743,7 @@ class MainWindow(QMainWindow):
     def _on_tree_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
         if self._populating_tree or column != 0:
             return
+        self._current_recommendation = None
         self._populating_tree = True
         state = item.checkState(0)
         if item.parent() is None:
@@ -760,6 +764,7 @@ class MainWindow(QMainWindow):
         self._update_command_preview()
 
     def _set_all_tree_checks(self, state: Qt.CheckState) -> None:
+        self._current_recommendation = None
         self._populating_tree = True
         for i in range(self.project_tree.topLevelItemCount()):
             top = self.project_tree.topLevelItem(i)
@@ -811,7 +816,10 @@ class MainWindow(QMainWindow):
         if not items:
             return
         for item in items:
-            folder = str(item.data(Qt.ItemDataRole.UserRole))
+            raw_folder = item.data(Qt.ItemDataRole.UserRole)
+            if not raw_folder:
+                continue
+            folder = str(raw_folder)
             if self.cfg_mgr.remove_source_folder(folder):
                 self._append_log(f"Removed source folder: {folder}")
         self._refresh_source_list()
@@ -907,22 +915,24 @@ class MainWindow(QMainWindow):
         on_fail: Callable[[str], None] | None = None,
         on_fail_exc: Callable[[Exception], None] | None = None,
     ) -> None:
+        if self._closing:
+            return
         thread = QThread(self)
         worker = WorkerTask(fn)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.log_line.connect(self._append_log)
 
-        def cleanup_and_done(result: Any) -> None:
+        def on_worker_done(result: Any) -> None:
             thread.quit()
-            thread.wait(2000)
-            self._threads = [(t, w) for t, w in self._threads if t is not thread]
+            if self._closing:
+                return
             on_done(result)
 
-        def cleanup_and_fail_exc(exc: Exception) -> None:
+        def on_worker_fail_exc(exc: Exception) -> None:
             thread.quit()
-            thread.wait(2000)
-            self._threads = [(t, w) for t, w in self._threads if t is not thread]
+            if self._closing:
+                return
             if on_fail_exc:
                 on_fail_exc(exc)
             elif on_fail:
@@ -931,10 +941,49 @@ class MainWindow(QMainWindow):
                 self._append_log(f"ERROR: {exc}")
                 QMessageBox.critical(self, "Error", str(exc))
 
-        worker.finished.connect(cleanup_and_done)
-        worker.failed_exc.connect(cleanup_and_fail_exc)
+        def on_thread_finished() -> None:
+            self._threads = [(t, w) for t, w in self._threads if t is not thread]
+            worker.deleteLater()
+            thread.deleteLater()
+            if self._deferred_close and not self._threads:
+                QTimer.singleShot(0, self._finish_deferred_close)
+
+        worker.finished.connect(on_worker_done)
+        worker.failed_exc.connect(on_worker_fail_exc)
+        thread.finished.connect(on_thread_finished)
         self._threads.append((thread, worker))
         thread.start()
+
+    def _finish_deferred_close(self) -> None:
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """Cancel active background tasks and wait for QThreads before destroying window."""
+        self._closing = True
+        if self._cancel_event:
+            self._cancel_event.set()
+        if self._oauth_stop_event:
+            self._oauth_stop_event.set()
+
+        for thread, _worker in list(self._threads):
+            if thread.isRunning():
+                thread.quit()
+                thread.wait(300)
+
+        if any(thread.isRunning() for thread, _worker in self._threads):
+            # Hide immediately and defer final destruction until the active OS thread finishes,
+            # preventing Qt's fatal "QThread: Destroyed while thread is still running" abort.
+            self._deferred_close = True
+            self.hide()
+            event.ignore()
+            return
+
+        self._deferred_close = False
+        self._threads.clear()
+        super().closeEvent(event)
 
     def _on_inspect_link(self) -> None:
         raw = self.repo_link_edit.text().strip()
@@ -1352,11 +1401,14 @@ class MainWindow(QMainWindow):
                 "Enter a GitHub OAuth App Client ID to use Device Flow login, or use a Personal Access Token above.",
             )
             return
+        if self._oauth_stop_event:
+            self._oauth_stop_event.set()
         self.cfg.oauth_client_id = client_id
         self.cfg_mgr.save()
         self.oauth_login_btn.setEnabled(False)
         self.oauth_status_lbl.setText("Requesting device code from GitHub...")
-        self._oauth_stop_event = threading.Event()
+        stop_event = threading.Event()
+        self._oauth_stop_event = stop_event
 
         def request_code(_emit: Callable[[str], None]) -> Any:
             return GitHubClient().request_device_code(client_id)
@@ -1367,11 +1419,16 @@ class MainWindow(QMainWindow):
             )
             self._append_log(f"OAuth Device Code: {challenge.user_code} -> {challenge.verification_uri}")
             QDesktopServices.openUrl(QUrl(challenge.verification_uri))
-            self._poll_oauth_device_code(client_id, challenge)
+            self._poll_oauth_device_code(client_id, challenge, stop_event)
 
         self._run_background(request_code, on_code, self._on_oauth_fail)
 
-    def _poll_oauth_device_code(self, client_id: str, challenge: Any) -> None:
+    def _poll_oauth_device_code(
+        self,
+        client_id: str,
+        challenge: Any,
+        stop_event: threading.Event,
+    ) -> None:
         def poll_task(_emit: Callable[[str], None]) -> Any:
             import time
 
@@ -1379,9 +1436,8 @@ class MainWindow(QMainWindow):
             interval = max(challenge.interval, 5)
             deadline = time.monotonic() + challenge.expires_in
             while time.monotonic() < deadline:
-                if self._oauth_stop_event and self._oauth_stop_event.is_set():
+                if stop_event.wait(interval):
                     raise GitHubApiError("OAuth login cancelled.")
-                time.sleep(interval)
                 status, token, new_interval = client.poll_device_token(client_id, challenge.device_code)
                 if status == "authorized" and token:
                     user = GitHubClient(token=token).verify_token()
@@ -1426,18 +1482,20 @@ class MainWindow(QMainWindow):
 
     def _on_use_saved_table_repo(self) -> None:
         row = self.saved_repos_table.currentRow()
-        if row < 0:
+        item = self.saved_repos_table.item(row, 2) if row >= 0 else None
+        if item is None:
             return
-        url = self.saved_repos_table.item(row, 2).text()
+        url = item.text()
         self.repo_link_edit.setText(url)
         self.radio_link.setChecked(True)
         self.tabs.setCurrentIndex(0)
 
     def _on_open_saved_table_repo(self) -> None:
         row = self.saved_repos_table.currentRow()
-        if row < 0:
+        item = self.saved_repos_table.item(row, 2) if row >= 0 else None
+        if item is None:
             return
-        url = self.saved_repos_table.item(row, 2).text()
+        url = item.text()
         try:
             web_url = parse_github_link(url).web_url
         except ValueError:
@@ -1446,9 +1504,10 @@ class MainWindow(QMainWindow):
 
     def _on_delete_saved_table_repo(self) -> None:
         row = self.saved_repos_table.currentRow()
-        if row < 0:
+        item = self.saved_repos_table.item(row, 2) if row >= 0 else None
+        if item is None:
             return
-        url = self.saved_repos_table.item(row, 2).text()
+        url = item.text()
         if self.cfg_mgr.remove_saved_repo(url):
             self._refresh_saved_repos_widgets()
 
@@ -1472,4 +1531,9 @@ def run_gui() -> int:
     app.setApplicationName(__app_name__)
     win = MainWindow()
     win.show()
-    return app.exec()
+    rc = app.exec()
+    for thread, _worker in list(win._threads):
+        if thread.isRunning():
+            thread.quit()
+            thread.wait(3000)
+    return rc

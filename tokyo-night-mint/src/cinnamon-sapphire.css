@@ -1,0 +1,271 @@
+/* ==========================================================================
+   TokyoNight-Sapphire Cinnamon 6.6+ Custom Polish Overlay
+   Deep Night (#1a1b26 / #16161e) + Sapphire (#7aa2f7) & Cyan (#7dcfff)
+   ========================================================================== */
+
+stage {
+  color: #c0caf5;
+}
+
+/* --- Frosted Translucent Panel --- */
+.panel-top,
+.panel-bottom,
+.panel-left,
+.panel-right {
+  background-color: rgba(22, 22, 30, 0.86);
+  color: #c0caf5;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+}
+
+.panel-bottom {
+  border-top: 1px solid rgba(122, 162, 247, 0.28);
+}
+
+.panel-top {
+  border-bottom: 1px solid rgba(122, 162, 247, 0.28);
+}
+
+.panel-left {
+  border-right: 1px solid rgba(122, 162, 247, 0.28);
+}
+
+.panel-right {
+  border-left: 1px solid rgba(122, 162, 247, 0.28);
+}
+
+/* --- Panel Buttons & Status Indicators --- */
+.panel-top .panel-button,
+.panel-top .panel-status-button,
+.panel-bottom .panel-button,
+.panel-bottom .panel-status-button,
+.panel-left .panel-button,
+.panel-left .panel-status-button,
+.panel-right .panel-button,
+.panel-right .panel-status-button {
+  border-radius: 8px;
+  margin: 3px 2px;
+  color: #c0caf5;
+  transition-duration: 120ms;
+}
+
+.panel-top .panel-button:hover,
+.panel-top .panel-status-button:hover,
+.panel-bottom .panel-button:hover,
+.panel-bottom .panel-status-button:hover,
+.panel-left .panel-button:hover,
+.panel-left .panel-status-button:hover,
+.panel-right .panel-button:hover,
+.panel-right .panel-status-button:hover {
+  background-color: rgba(122, 162, 247, 0.16);
+  color: #ffffff;
+}
+
+/* --- Grouped Window List (Cinnamon 6.x) --- */
+.grouped-window-list-item-box {
+  border-radius: 8px;
+  margin: 3px 2px;
+  padding: 0 6px;
+  color: rgba(192, 202, 245, 0.72);
+  border-bottom: 2px solid transparent;
+  transition-duration: 120ms;
+}
+
+.grouped-window-list-item-box:hover {
+  background-color: rgba(122, 162, 247, 0.14);
+  color: #c0caf5;
+}
+
+.grouped-window-list-item-box:active,
+.grouped-window-list-item-box:checked {
+  background-color: rgba(36, 40, 59, 0.65);
+  color: #c0caf5;
+  border-bottom: 2px solid rgba(122, 162, 247, 0.65);
+}
+
+.grouped-window-list-item-box:focus {
+  background-color: rgba(122, 162, 247, 0.20);
+  color: #ffffff;
+  border-bottom: 2px solid #7dcfff;
+}
+
+.grouped-window-list-item-box:focus:hover {
+  background-color: rgba(122, 162, 247, 0.28);
+}
+
+.grouped-window-list-item-box .progress {
+  background-color: #7aa2f7;
+  border-radius: 2px;
+}
+
+.grouped-window-list-badge {
+  border-radius: 256px;
+  background-color: #7aa2f7;
+}
+
+.grouped-window-list-number-label {
+  color: #16161e;
+  font-weight: bold;
+}
+
+.grouped-window-list-thumbnail-menu {
+  background-color: rgba(26, 27, 38, 0.95);
+  border: 1px solid rgba(122, 162, 247, 0.35);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+}
+
+.grouped-window-list-thumbnail-menu .item-box {
+  border-radius: 8px;
+}
+
+.grouped-window-list-thumbnail-menu .item-box:outlined,
+.grouped-window-list-thumbnail-menu .item-box:selected,
+.grouped-window-list-thumbnail-menu .item-box:hover {
+  background-color: rgba(122, 162, 247, 0.18);
+}
+
+/* --- Cinnamon 6.6 Corner Bar --- */
+.applet-cornerbar {
+  width: 8px;
+  border-radius: 4px;
+  margin: 4px 2px;
+  background-color: rgba(122, 162, 247, 0.25);
+  border: 1px solid rgba(122, 162, 247, 0.30);
+}
+
+.applet-cornerbar.vertical {
+  height: 8px;
+}
+
+.applet-cornerbar-box {
+  background: none;
+}
+
+.applet-cornerbar-box:hover > .applet-cornerbar {
+  background-color: #7dcfff;
+  border-color: #7dcfff;
+}
+
+/* --- Rounded Translucent Menus, Calendar & Popups --- */
+.menu,
+.popup-menu,
+.popup-combo-menu {
+  background-color: rgba(26, 27, 38, 0.94);
+  color: #c0caf5;
+  border-radius: 12px;
+  border: 1px solid rgba(122, 162, 247, 0.32);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+}
+
+.popup-menu-content {
+  border-radius: 12px;
+  padding: 6px;
+}
+
+.popup-menu-item {
+  border-radius: 8px;
+  color: #c0caf5;
+}
+
+.popup-menu-item:active {
+  background-color: rgba(122, 162, 247, 0.22);
+  color: #ffffff;
+}
+
+.popup-sub-menu {
+  background-color: rgba(22, 22, 30, 0.90);
+  border-radius: 8px;
+  border: 1px solid rgba(122, 162, 247, 0.15);
+}
+
+.popup-separator-menu-item {
+  background-color: rgba(122, 162, 247, 0.18);
+}
+
+/* --- Application Menu Polish --- */
+.menu-favorites-box {
+  background-color: rgba(22, 22, 30, 0.85);
+  border: 1px solid rgba(122, 162, 247, 0.18);
+  border-radius: 10px;
+}
+
+.menu-categories-box,
+.menu-applications-inner-box {
+  border-radius: 10px;
+}
+
+.menu-category-button-selected,
+.menu-application-button-selected {
+  background-color: rgba(122, 162, 247, 0.22);
+  color: #ffffff;
+  border-radius: 8px;
+}
+
+.menu-search-entry-icon {
+  color: #7dcfff;
+}
+
+#menu-search-entry {
+  background-color: #16161e;
+  color: #c0caf5;
+  border: 1px solid rgba(122, 162, 247, 0.30);
+  border-radius: 10px;
+}
+
+#menu-search-entry:focus {
+  border: 1px solid #7dcfff;
+}
+
+/* --- Calendar --- */
+.calendar-today {
+  background-color: #7aa2f7;
+  color: #16161e;
+  font-weight: bold;
+  border-radius: 999px;
+}
+
+.calendar-day-with-events {
+  color: #7dcfff;
+  font-weight: bold;
+}
+
+/* --- Switches & Sliders --- */
+.toggle-switch-us:checked,
+.toggle-switch-intl:checked {
+  background-color: #7aa2f7;
+}
+
+.popup-slider-menu-item {
+  -slider-active-background-color: #7aa2f7;
+  -slider-active-border-color: #7dcfff;
+  -slider-handle-border-color: #7dcfff;
+}
+
+/* --- Notifications & OSDs --- */
+#notification,
+.osd-window,
+.media-keys-osd,
+.info-osd,
+.workspace-switch-osd,
+.workspace-osd {
+  background-color: rgba(26, 27, 38, 0.94);
+  color: #c0caf5;
+  border-radius: 12px;
+  border: 1px solid rgba(122, 162, 247, 0.35);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+}
+
+.osd-window .level-bar,
+.media-keys-osd .level-bar {
+  background-color: #7dcfff;
+  border-radius: 999px;
+}
+
+/* --- Modal Dialogs (Logout / Shutdown / Auth) --- */
+.modal-dialog {
+  background-color: rgba(26, 27, 38, 0.96);
+  color: #c0caf5;
+  border-radius: 14px;
+  border: 1px solid rgba(122, 162, 247, 0.35);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.7);
+}

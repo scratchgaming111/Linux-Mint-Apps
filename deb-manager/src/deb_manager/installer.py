@@ -17,7 +17,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import __version__
 from .config import DEFAULT_INBOX_DIR, AppConfig, TrackedUrl, save_config
-from .scanner import inspect_deb_file, query_supported_architectures
+from .scanner import inspect_deb_file, query_supported_architectures, scan_deb_packages
 
 _FILENAME_RE = re.compile(r'filename\*?=(?:UTF-8\'\')?"?([^";\r\n]+)"?', re.IGNORECASE)
 
@@ -437,10 +437,40 @@ def refresh_tracked_urls(
     return result
 
 
-def _build_privileged_cmd(base_cmd: List[str], use_pkexec: bool) -> List[str]:
-    """Wrap command with pkexec or sudo when not running as root."""
+def verify_admin_password(password: str) -> Tuple[bool, str]:
+    """Validate the user's sudo/admin password without caching credentials or logging secrets."""
+    if os.geteuid() == 0:
+        return True, "Running as root."
+    if not password:
+        return False, "Please enter your admin password."
+    try:
+        proc = subprocess.run(
+            ["sudo", "-S", "-k", "-v", "-p", ""],
+            input=f"{password}\n",
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"Failed to run sudo check: {exc}"
+    if proc.returncode == 0:
+        return True, "Admin password verified."
+    return False, "Incorrect admin password or account lacks sudo privileges."
+
+
+def _build_privileged_cmd(
+    base_cmd: List[str],
+    use_pkexec: bool,
+    admin_password: Optional[str] = None,
+) -> List[str]:
+    """Wrap command with sudo -S, pkexec, or sudo when not running as root."""
     if os.geteuid() == 0:
         return ["env", "DEBIAN_FRONTEND=noninteractive", *base_cmd]
+    if admin_password is not None:
+        return ["sudo", "-S", "-k", "-p", "", "env", "DEBIAN_FRONTEND=noninteractive", *base_cmd]
     if use_pkexec:
         return ["pkexec", "env", "DEBIAN_FRONTEND=noninteractive", *base_cmd]
     return ["sudo", "env", "DEBIAN_FRONTEND=noninteractive", *base_cmd]
@@ -449,12 +479,14 @@ def _build_privileged_cmd(base_cmd: List[str], use_pkexec: bool) -> List[str]:
 def _run_streaming_command(
     cmd: List[str],
     on_log: Optional[Callable[[str], None]] = None,
+    stdin_text: Optional[str] = None,
 ) -> int:
     """Execute a command and stream combined stdout/stderr lines."""
     log = on_log or (lambda _m: None)
     log(f"$ {' '.join(cmd)}")
     proc = subprocess.Popen(
         cmd,
+        stdin=subprocess.PIPE if stdin_text is not None else None,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -462,6 +494,17 @@ def _run_streaming_command(
         errors="replace",
         bufsize=1,
     )
+    if stdin_text is not None and proc.stdin is not None:
+        try:
+            proc.stdin.write(stdin_text)
+            proc.stdin.flush()
+        except OSError:
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
     assert proc.stdout is not None
     try:
         for raw_line in proc.stdout:
@@ -498,7 +541,7 @@ def simulate_install_packages(
         return err
     assert resolved_args is not None
 
-    apt_cmd = ["/usr/bin/apt-get", "-s", "install", "--reinstall"]
+    apt_cmd = ["/usr/bin/apt-get", "-s", "install", "--reinstall", "--no-remove"]
     if allow_downgrades:
         apt_cmd.append("--allow-downgrades")
     apt_cmd.extend(resolved_args)
@@ -516,6 +559,13 @@ def simulate_install_packages(
         return ActionResult(False, 1, f"Failed to run apt-get simulation: {exc}")
 
     output = "\n".join(part for part in (proc.stdout.strip(), proc.stderr.strip()) if part)
+    if "the following packages will be removed:" in output.lower():
+        return ActionResult(
+            False,
+            1,
+            "Blocked: APT proposed removing existing packages (--no-remove).",
+            output=output,
+        )
     if proc.returncode == 0:
         return ActionResult(
             True,
@@ -536,6 +586,7 @@ def install_deb_packages(
     use_pkexec: bool = True,
     allow_downgrades: bool = False,
     on_log: Optional[Callable[[str], None]] = None,
+    admin_password: Optional[str] = None,
 ) -> ActionResult:
     """Install or update one or more local .deb packages in a single APT transaction."""
     log = on_log or (lambda _m: None)
@@ -544,13 +595,14 @@ def install_deb_packages(
         return err
     assert resolved_args is not None
 
-    apt_cmd = ["/usr/bin/apt-get", "install", "-y", "--reinstall"]
+    apt_cmd = ["/usr/bin/apt-get", "install", "-y", "--reinstall", "--no-remove"]
     if allow_downgrades:
         apt_cmd.append("--allow-downgrades")
     apt_cmd.extend(resolved_args)
 
-    cmd = _build_privileged_cmd(apt_cmd, use_pkexec=use_pkexec)
-    rc = _run_streaming_command(cmd, on_log=log)
+    cmd = _build_privileged_cmd(apt_cmd, use_pkexec=use_pkexec, admin_password=admin_password)
+    stdin_payload = f"{admin_password}\n" if admin_password is not None and os.geteuid() != 0 else None
+    rc = _run_streaming_command(cmd, on_log=log, stdin_text=stdin_payload)
 
     if rc == 0:
         msg = f"Successfully installed/updated {len(deb_paths)} package(s)."
@@ -564,6 +616,616 @@ def install_deb_packages(
     msg = f"APT exited with code {rc}. Check the activity log for details."
     log(f"[Error] {msg}")
     return ActionResult(False, rc, msg)
+
+
+def refresh_apt_cache(
+    use_pkexec: bool = True,
+    admin_password: Optional[str] = None,
+    on_log: Optional[Callable[[str], None]] = None,
+) -> ActionResult:
+    """Run `apt-get update` to detect newly published upgradable versions."""
+    log = on_log or (lambda _m: None)
+    apt_cmd = ["/usr/bin/apt-get", "update"]
+    cmd = _build_privileged_cmd(apt_cmd, use_pkexec=use_pkexec, admin_password=admin_password)
+    stdin_payload = f"{admin_password}\n" if admin_password is not None and os.geteuid() != 0 else None
+    rc = _run_streaming_command(cmd, on_log=log, stdin_text=stdin_payload)
+    if rc == 0:
+        msg = "APT package lists refreshed."
+        log(f"[Done] {msg}")
+        return ActionResult(True, rc, msg)
+    if rc in (126, 127):
+        return ActionResult(False, rc, "Authentication cancelled or pkexec unavailable.")
+    return ActionResult(False, rc, f"apt-get update exited with code {rc}.")
+
+
+def simulate_system_upgrade(full_upgrade: bool = False) -> ActionResult:
+    """Run unprivileged `apt-get -s upgrade --with-new-pkgs` or `dist-upgrade` dry-run."""
+    if full_upgrade:
+        apt_cmd = ["/usr/bin/apt-get", "-s", "dist-upgrade"]
+        mode_label = "dist-upgrade"
+    else:
+        apt_cmd = ["/usr/bin/apt-get", "-s", "upgrade", "--with-new-pkgs"]
+        mode_label = "upgrade --with-new-pkgs"
+    try:
+        proc = subprocess.run(
+            apt_cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError as exc:
+        return ActionResult(False, 1, f"Failed to run apt-get simulation: {exc}")
+
+    output = "\n".join(part for part in (proc.stdout.strip(), proc.stderr.strip()) if part)
+    if not full_upgrade and "the following packages will be removed:" in output.lower():
+        return ActionResult(
+            False,
+            1,
+            "Blocked: APT proposed removing packages during safe system upgrade.",
+            output=output,
+        )
+    if proc.returncode == 0:
+        return ActionResult(True, 0, f"System {mode_label} dry-run succeeded.", output=output)
+    return ActionResult(
+        False,
+        proc.returncode,
+        f"System {mode_label} simulation exited with code {proc.returncode}.",
+        output=output,
+    )
+
+
+def upgrade_system_apt(
+    full_upgrade: bool = False,
+    use_pkexec: bool = True,
+    admin_password: Optional[str] = None,
+    on_log: Optional[Callable[[str], None]] = None,
+) -> ActionResult:
+    """Upgrade all installed system APT packages via `upgrade --with-new-pkgs` or `dist-upgrade`."""
+    log = on_log or (lambda _m: None)
+    if full_upgrade:
+        apt_cmd = ["/usr/bin/apt-get", "dist-upgrade", "-y"]
+        label = "dist-upgrade"
+    else:
+        apt_cmd = ["/usr/bin/apt-get", "upgrade", "-y", "--with-new-pkgs"]
+        label = "upgrade --with-new-pkgs"
+
+    rc = _run_privileged_command(
+        apt_cmd,
+        use_pkexec=use_pkexec,
+        admin_password=admin_password,
+        on_log=log,
+    )
+    if rc == 0:
+        msg = f"System APT {label} complete."
+        log(f"[Done] {msg}")
+        return ActionResult(True, rc, msg)
+    if rc in (126, 127):
+        return ActionResult(False, rc, "Authentication cancelled or pkexec unavailable.")
+    msg = f"System APT {label} exited with code {rc}."
+    log(f"[Error] {msg}")
+    return ActionResult(False, rc, msg)
+
+
+def simulate_dependency_upgrades(apt_packages: List[str]) -> ActionResult:
+    """Run unprivileged `apt-get -s install` dry-run for missing/upgradable APT dependencies."""
+    clean = sorted({p.strip() for p in apt_packages if p.strip()})
+    if not clean:
+        return ActionResult(True, 0, "No APT packages require simulation (local project items only).")
+    apt_cmd = ["/usr/bin/apt-get", "-s", "install", "--no-remove", *clean]
+    try:
+        proc = subprocess.run(
+            apt_cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError as exc:
+        return ActionResult(False, 1, f"Failed to run apt-get simulation: {exc}")
+    output = "\n".join(part for part in (proc.stdout.strip(), proc.stderr.strip()) if part)
+    if "the following packages will be removed:" in output.lower():
+        return ActionResult(
+            False,
+            1,
+            "Blocked: APT proposed removing existing packages (--no-remove).",
+            output=output,
+        )
+    if proc.returncode == 0:
+        return ActionResult(True, 0, f"Dry-run succeeded for {len(clean)} APT package(s).", output=output)
+    return ActionResult(False, proc.returncode, f"Simulation exited with code {proc.returncode}.", output=output)
+
+
+def _run_privileged_command(
+    base_cmd: List[str],
+    use_pkexec: bool = True,
+    admin_password: Optional[str] = None,
+    on_log: Optional[Callable[[str], None]] = None,
+) -> int:
+    """Execute `base_cmd` with elevated privileges via sudo -S or pkexec."""
+    cmd = _build_privileged_cmd(base_cmd, use_pkexec=use_pkexec, admin_password=admin_password)
+    stdin_payload = f"{admin_password}\n" if admin_password is not None and os.geteuid() != 0 else None
+    return _run_streaming_command(cmd, on_log=on_log, stdin_text=stdin_payload)
+
+
+def _run_flatpak_updates(
+    flatpak_items: List[object],
+    use_pkexec: bool = True,
+    admin_password: Optional[str] = None,
+    on_log: Optional[Callable[[str], None]] = None,
+) -> Optional[ActionResult]:
+    """Update user and/or system Flatpak apps/runtimes. Returns None on full success."""
+    log = on_log or (lambda _m: None)
+    user_refs = sorted(
+        {
+            getattr(i, "flatpak_ref", "") or getattr(i, "name", "")
+            for i in flatpak_items
+            if getattr(i, "flatpak_scope", "user") == "user"
+        }
+    )
+    sys_refs = sorted(
+        {
+            getattr(i, "flatpak_ref", "") or getattr(i, "name", "")
+            for i in flatpak_items
+            if getattr(i, "flatpak_scope", "") == "system"
+        }
+    )
+    user_refs = [r for r in user_refs if r]
+    sys_refs = [r for r in sys_refs if r]
+
+    if user_refs:
+        log(f"[Flatpak] Updating {len(user_refs)} user Flatpak item(s) (no admin password needed)...")
+        rc = _run_streaming_command(
+            ["flatpak", "update", "-y", "--noninteractive", "--user", *user_refs],
+            on_log=log,
+        )
+        if rc != 0:
+            return ActionResult(False, rc, f"User Flatpak update failed (exit {rc}).")
+
+    if sys_refs:
+        log(f"[Flatpak] Updating {len(sys_refs)} system Flatpak item(s)...")
+        rc = _run_privileged_command(
+            ["flatpak", "update", "-y", "--noninteractive", "--system", *sys_refs],
+            use_pkexec=use_pkexec,
+            admin_password=admin_password,
+            on_log=log,
+        )
+        if rc in (126, 127):
+            return ActionResult(False, rc, "Authentication cancelled or pkexec unavailable.")
+        if rc != 0:
+            return ActionResult(False, rc, f"System Flatpak update failed (exit {rc}).")
+    return None
+
+
+def _has_flatpak_apps(scope_flag: str) -> bool:
+    """Return True if at least one Flatpak app/runtime is installed in the given scope."""
+    if shutil.which("flatpak") is None:
+        return False
+    try:
+        proc = subprocess.run(
+            ["flatpak", "list", scope_flag, "--columns=application"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return False
+        lines = [
+            ln.strip()
+            for ln in proc.stdout.splitlines()
+            if ln.strip() and ln.strip() != "Application ID"
+        ]
+        return bool(lines)
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _run_all_flatpak_updates(
+    use_pkexec: bool = True,
+    admin_password: Optional[str] = None,
+    on_log: Optional[Callable[[str], None]] = None,
+) -> Optional[ActionResult]:
+    """Upgrade all user and system Flatpak apps/runtimes when Flatpak is installed."""
+    if shutil.which("flatpak") is None:
+        return None
+    log = on_log or (lambda _m: None)
+
+    if _has_flatpak_apps("--user"):
+        log("[Flatpak] Updating all user Flatpak apps & runtimes (no admin password needed)...")
+        rc = _run_streaming_command(
+            ["flatpak", "update", "-y", "--noninteractive", "--user"],
+            on_log=log,
+        )
+        if rc != 0:
+            return ActionResult(False, rc, f"User Flatpak update failed (exit {rc}).")
+
+    if _has_flatpak_apps("--system"):
+        log("[Flatpak] Updating all system Flatpak apps & runtimes...")
+        rc = _run_privileged_command(
+            ["flatpak", "update", "-y", "--noninteractive", "--system"],
+            use_pkexec=use_pkexec,
+            admin_password=admin_password,
+            on_log=log,
+        )
+        if rc in (126, 127):
+            return ActionResult(False, rc, "Authentication cancelled or pkexec unavailable.")
+        if rc != 0:
+            return ActionResult(False, rc, f"System Flatpak update failed (exit {rc}).")
+    return None
+
+
+def _run_snap_updates(
+    snap_items: Optional[List[object]] = None,
+    upgrade_all: bool = False,
+    use_pkexec: bool = True,
+    admin_password: Optional[str] = None,
+    on_log: Optional[Callable[[str], None]] = None,
+) -> Optional[ActionResult]:
+    """Upgrade selected or all Snap packages when `snap` is installed."""
+    if shutil.which("snap") is None:
+        return None
+    log = on_log or (lambda _m: None)
+    names = sorted({getattr(i, "name", "").strip() for i in (snap_items or []) if getattr(i, "name", "").strip()})
+    if not upgrade_all and not names:
+        return None
+
+    cmd = ["snap", "refresh"] if upgrade_all else ["snap", "refresh", *names]
+    log(f"[Snap] Running {' '.join(cmd)}...")
+    rc = _run_privileged_command(
+        cmd,
+        use_pkexec=use_pkexec,
+        admin_password=admin_password,
+        on_log=log,
+    )
+    if rc in (126, 127):
+        return ActionResult(False, rc, "Authentication cancelled or pkexec unavailable.")
+    if rc != 0:
+        return ActionResult(False, rc, f"Snap update failed (exit {rc}).")
+    return None
+
+
+def _run_fwupd_updates(
+    use_pkexec: bool = True,
+    admin_password: Optional[str] = None,
+    on_log: Optional[Callable[[str], None]] = None,
+) -> Optional[ActionResult]:
+    """Install available device firmware updates via `fwupdmgr`."""
+    if shutil.which("fwupdmgr") is None:
+        return None
+    log = on_log or (lambda _m: None)
+    log("[Firmware] Updating device firmware via fwupdmgr...")
+    rc = _run_privileged_command(
+        ["fwupdmgr", "update", "-y", "--no-reboot-check"],
+        use_pkexec=use_pkexec,
+        admin_password=admin_password,
+        on_log=log,
+    )
+    if rc in (0, 2):
+        if rc == 2:
+            log("[Firmware] No firmware updates available.")
+        return None
+    if rc in (126, 127):
+        return ActionResult(False, rc, "Authentication cancelled or pkexec unavailable.")
+    return ActionResult(False, rc, f"Firmware update failed (exit {rc}).")
+
+
+def upgrade_dependencies(
+    apt_packages: List[str],
+    local_items: Optional[List[object]] = None,
+    use_pkexec: bool = True,
+    admin_password: Optional[str] = None,
+    on_log: Optional[Callable[[str], None]] = None,
+    flatpak_items: Optional[List[object]] = None,
+    snap_items: Optional[List[object]] = None,
+    fwupd_items: Optional[List[object]] = None,
+) -> ActionResult:
+    """Install/upgrade selected APT, Flatpak, Snap, Firmware, and local project dependencies."""
+    log = on_log or (lambda _m: None)
+    clean_apt = sorted({p.strip() for p in apt_packages if p.strip()})
+    locals_list = list(local_items or [])
+    fp_list = list(flatpak_items or [])
+    snap_list = list(snap_items or [])
+    fw_list = list(fwupd_items or [])
+
+    if not clean_apt and not locals_list and not fp_list and not snap_list and not fw_list:
+        return ActionResult(False, 1, "No dependencies or updates selected.")
+
+    # 1. Local project updates require no admin password
+    for item in locals_list:
+        eco = getattr(item, "ecosystem", "")
+        name = getattr(item, "name", "")
+        proj_dir = getattr(item, "project_dir", None)
+        if not name or proj_dir is None:
+            continue
+        proj_path = Path(proj_dir)
+        if eco == "npm":
+            cmd = ["npm", "update", name]
+        elif eco == "cargo":
+            cmd = ["cargo", "update", "-p", name]
+        elif eco == "pip":
+            pip_bin = None
+            for cand in (proj_path / ".venv" / "bin" / "pip", proj_path / "venv" / "bin" / "pip"):
+                if cand.is_file():
+                    pip_bin = str(cand)
+                    break
+            if not pip_bin:
+                log(f"[Local Skip] No virtualenv pip in {proj_path} for {name}")
+                continue
+            cmd = [pip_bin, "install", "--upgrade", name]
+        else:
+            continue
+
+        log(f"[Local] Updating {name} in {proj_path} (no admin password needed)...")
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(proj_path),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            line = raw_line.rstrip("\r\n")
+            if line:
+                log(line)
+        proc.stdout.close()
+        rc = proc.wait()
+        if rc != 0:
+            msg = f"Local {eco} update failed for {name} (exit {rc})."
+            log(f"[Error] {msg}")
+            return ActionResult(False, rc, msg)
+
+    # 2. APT installs/upgrades require admin privileges
+    if clean_apt:
+        apt_cmd = ["/usr/bin/apt-get", "install", "-y", "--no-remove", *clean_apt]
+        rc = _run_privileged_command(
+            apt_cmd,
+            use_pkexec=use_pkexec,
+            admin_password=admin_password,
+            on_log=log,
+        )
+        if rc in (126, 127):
+            return ActionResult(False, rc, "Authentication cancelled or pkexec unavailable.")
+        if rc != 0:
+            msg = f"APT exited with code {rc}. Check the Install Log for details."
+            log(f"[Error] {msg}")
+            return ActionResult(False, rc, msg)
+
+    # 3. Flatpak updates (user without admin, system with admin)
+    if fp_list:
+        fp_err = _run_flatpak_updates(
+            fp_list,
+            use_pkexec=use_pkexec,
+            admin_password=admin_password,
+            on_log=log,
+        )
+        if fp_err is not None:
+            return fp_err
+
+    # 4. Snap updates
+    if snap_list:
+        snap_err = _run_snap_updates(
+            snap_items=snap_list,
+            upgrade_all=False,
+            use_pkexec=use_pkexec,
+            admin_password=admin_password,
+            on_log=log,
+        )
+        if snap_err is not None:
+            return snap_err
+
+    # 5. Firmware updates
+    if fw_list:
+        fw_err = _run_fwupd_updates(
+            use_pkexec=use_pkexec,
+            admin_password=admin_password,
+            on_log=log,
+        )
+        if fw_err is not None:
+            return fw_err
+
+    total = len(clean_apt) + len(locals_list) + len(fp_list) + len(snap_list) + len(fw_list)
+    msg = f"Successfully processed {total} update/dependency item(s)."
+    log(f"[Done] {msg}")
+    return ActionResult(True, 0, msg)
+
+
+def autoremove_apt_packages(
+    use_pkexec: bool = True,
+    admin_password: Optional[str] = None,
+    on_log: Optional[Callable[[str], None]] = None,
+) -> ActionResult:
+    """Remove unused auto-installed dependencies & old kernels via `apt-get autoremove -y`."""
+    log = on_log or (lambda _m: None)
+    rc = _run_privileged_command(
+        ["/usr/bin/apt-get", "autoremove", "-y"],
+        use_pkexec=use_pkexec,
+        admin_password=admin_password,
+        on_log=log,
+    )
+    if rc == 0:
+        msg = "Unused packages cleaned up (apt-get autoremove)."
+        log(f"[Done] {msg}")
+        return ActionResult(True, 0, msg)
+    if rc in (126, 127):
+        return ActionResult(False, rc, "Authentication cancelled or pkexec unavailable.")
+    return ActionResult(False, rc, f"apt-get autoremove exited with code {rc}.")
+
+
+def run_all_in_one_upgrade(
+    deb_paths: List[Path],
+    apt_packages: List[str],
+    flatpak_items: Optional[List[object]] = None,
+    local_items: Optional[List[object]] = None,
+    run_autoremove: bool = False,
+    use_pkexec: bool = True,
+    admin_password: Optional[str] = None,
+    on_log: Optional[Callable[[str], None]] = None,
+    *,
+    refresh_sources: bool = False,
+    cfg: Optional[AppConfig] = None,
+    upgrade_system_apt_all: bool = False,
+    full_upgrade: bool = False,
+    missing_apt_packages: Optional[List[str]] = None,
+    upgrade_all_flatpaks: bool = False,
+    snap_items: Optional[List[object]] = None,
+    upgrade_all_snaps: bool = False,
+    fwupd_items: Optional[List[object]] = None,
+    upgrade_firmware: bool = False,
+) -> ActionResult:
+    """Run unified All-in-One Upgrade across system software (APT, Flatpak, Snap, Firmware) and local .deb projects."""
+    log = on_log or (lambda _m: None)
+    fp_list = list(flatpak_items or [])
+    locals_list = list(local_items or [])
+    snap_list = list(snap_items or [])
+    fw_list = list(fwupd_items or [])
+    clean_apt = sorted({p.strip() for p in apt_packages if p.strip()})
+    clean_missing_apt = sorted({p.strip() for p in (missing_apt_packages or []) if p.strip()})
+    effective_debs = list(deb_paths)
+
+    nothing_selected = (
+        not effective_debs
+        and not clean_apt
+        and not clean_missing_apt
+        and not fp_list
+        and not locals_list
+        and not snap_list
+        and not fw_list
+        and not run_autoremove
+        and not refresh_sources
+        and not upgrade_system_apt_all
+        and not upgrade_all_flatpaks
+        and not upgrade_all_snaps
+        and not upgrade_firmware
+    )
+    if nothing_selected:
+        return ActionResult(True, 0, "Everything is already up to date.")
+
+    if refresh_sources:
+        log("\n[System Upgrade] Refreshing APT package lists and tracked .deb URLs...")
+        ref_res = refresh_apt_cache(
+            use_pkexec=use_pkexec,
+            admin_password=admin_password,
+            on_log=log,
+        )
+        if not ref_res.success:
+            return ref_res
+        if cfg is not None and cfg.tracked_urls:
+            url_res = refresh_tracked_urls(cfg, on_log=log)
+            if url_res.downloaded:
+                sr = scan_deb_packages(cfg)
+                seen_paths = {str(p) for p in effective_debs}
+                for rec_pkg in sr.recommended_packages:
+                    if str(rec_pkg.path) not in seen_paths:
+                        effective_debs.append(rec_pkg.path)
+                        seen_paths.add(str(rec_pkg.path))
+
+    if effective_debs:
+        log(f"\n[All-in-One] Installing/updating {len(effective_debs)} local .deb package(s)...")
+        deb_res = install_deb_packages(
+            effective_debs,
+            use_pkexec=use_pkexec,
+            admin_password=admin_password,
+            on_log=log,
+        )
+        if not deb_res.success:
+            return deb_res
+
+    if upgrade_system_apt_all:
+        mode_desc = "full distribution upgrade (dist-upgrade)" if full_upgrade else "system upgrade (upgrade --with-new-pkgs)"
+        log(f"\n[All-in-One] Running APT {mode_desc} for all system packages...")
+        sys_res = upgrade_system_apt(
+            full_upgrade=full_upgrade,
+            use_pkexec=use_pkexec,
+            admin_password=admin_password,
+            on_log=log,
+        )
+        if not sys_res.success:
+            return sys_res
+        if clean_missing_apt or locals_list:
+            dep_res = upgrade_dependencies(
+                clean_missing_apt,
+                local_items=locals_list,
+                use_pkexec=use_pkexec,
+                admin_password=admin_password,
+                on_log=log,
+            )
+            if not dep_res.success:
+                return dep_res
+    elif clean_apt or locals_list or fp_list:
+        log("\n[All-in-One] Upgrading selected APT, project dependencies, and Flatpaks...")
+        dep_res = upgrade_dependencies(
+            clean_apt,
+            local_items=locals_list,
+            use_pkexec=use_pkexec,
+            admin_password=admin_password,
+            on_log=log,
+            flatpak_items=fp_list,
+        )
+        if not dep_res.success:
+            return dep_res
+
+    if upgrade_all_flatpaks:
+        fp_err = _run_all_flatpak_updates(
+            use_pkexec=use_pkexec,
+            admin_password=admin_password,
+            on_log=log,
+        )
+        if fp_err is not None:
+            return fp_err
+    elif fp_list and upgrade_system_apt_all:
+        fp_err = _run_flatpak_updates(
+            fp_list,
+            use_pkexec=use_pkexec,
+            admin_password=admin_password,
+            on_log=log,
+        )
+        if fp_err is not None:
+            return fp_err
+
+    if upgrade_all_snaps or snap_list:
+        snap_err = _run_snap_updates(
+            snap_items=snap_list,
+            upgrade_all=upgrade_all_snaps,
+            use_pkexec=use_pkexec,
+            admin_password=admin_password,
+            on_log=log,
+        )
+        if snap_err is not None:
+            return snap_err
+
+    if upgrade_firmware or fw_list:
+        fw_err = _run_fwupd_updates(
+            use_pkexec=use_pkexec,
+            admin_password=admin_password,
+            on_log=log,
+        )
+        if fw_err is not None:
+            return fw_err
+
+    if run_autoremove:
+        log("\n[All-in-One] Cleaning unused packages (autoremove)...")
+        auto_res = autoremove_apt_packages(
+            use_pkexec=use_pkexec,
+            admin_password=admin_password,
+            on_log=log,
+        )
+        if not auto_res.success:
+            return auto_res
+
+    if upgrade_system_apt_all:
+        msg = "System & All-in-One Upgrade complete!"
+    else:
+        total = len(effective_debs) + len(clean_apt) + len(fp_list) + len(locals_list) + len(snap_list) + len(fw_list)
+        msg = f"All-in-One Upgrade complete! Processed {total} item(s)."
+    log(f"\n[Done] {msg}")
+    return ActionResult(True, 0, msg)
 
 
 def cleanup_older_builds(
@@ -629,6 +1291,7 @@ def remove_packages(
     package_names: List[str],
     use_pkexec: bool = True,
     on_log: Optional[Callable[[str], None]] = None,
+    admin_password: Optional[str] = None,
 ) -> ActionResult:
     """Uninstall one or more packages via apt-get."""
     log = on_log or (lambda _m: None)
@@ -637,8 +1300,12 @@ def remove_packages(
         return ActionResult(False, 1, "No installed packages selected for removal.")
 
     apt_cmd = ["/usr/bin/apt-get", "remove", "-y", *clean_names]
-    cmd = _build_privileged_cmd(apt_cmd, use_pkexec=use_pkexec)
-    rc = _run_streaming_command(cmd, on_log=log)
+    rc = _run_privileged_command(
+        apt_cmd,
+        use_pkexec=use_pkexec,
+        admin_password=admin_password,
+        on_log=log,
+    )
 
     if rc == 0:
         msg = f"Removed {len(clean_names)} package(s)."

@@ -50,6 +50,7 @@ class AppConfig:
     copy_dropped_to_inbox: bool = True
     show_older_versions: bool = False
     ignore_build_staging: bool = True
+    elevation_mode: str = "password_prompt"
 
     def normalized_folders(self) -> List[Path]:
         """Return deduplicated watched folder Paths, always falling back to Projects."""
@@ -117,6 +118,9 @@ def load_config(path: Path = CONFIG_FILE) -> AppConfig:
                 )
 
     inbox = str(raw.get("inbox_dir") or DEFAULT_INBOX_DIR).strip() or DEFAULT_INBOX_DIR
+    elev_mode = str(raw.get("elevation_mode") or "password_prompt").strip()
+    if elev_mode not in ("password_prompt", "pkexec"):
+        elev_mode = "password_prompt"
 
     return AppConfig(
         watched_folders=folders,
@@ -126,6 +130,7 @@ def load_config(path: Path = CONFIG_FILE) -> AppConfig:
         copy_dropped_to_inbox=bool(raw.get("copy_dropped_to_inbox", True)),
         show_older_versions=bool(raw.get("show_older_versions", False)),
         ignore_build_staging=bool(raw.get("ignore_build_staging", True)),
+        elevation_mode=elev_mode,
     )
 
 

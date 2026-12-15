@@ -18,18 +18,36 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from spotdl_manager import __version__  # noqa: E402
 from spotdl_manager.__main__ import main as cli_main  # noqa: E402
+from spotdl_manager.ai_picker import (  # noqa: E402
+    AIPick,
+    AIPickResult,
+    ask_ai_for_songs,
+    build_ai_song_prompt,
+    detect_ai_backend,
+    parse_ai_picks_response,
+    parse_ai_song_count,
+)
 from spotdl_manager.config import (  # noqa: E402
     DEFAULT_DESTINATION,
     AppConfig,
+    DownloadHistoryEntry,
     PlaylistProfile,
+    QueueItem,
+    append_history,
+    clear_history,
     find_playlist_profile,
     list_destination_presets,
     load_config,
+    load_history,
     load_playlists,
+    load_queue_items,
     remove_playlist_profile,
     resolve_default_destination,
+    sample_library_tracks,
     save_config,
     save_playlists,
+    save_queue_items,
+    scan_music_library,
     sync_to_spotdl_config,
     upsert_playlist_profile,
     validate_destination_path,
@@ -37,6 +55,10 @@ from spotdl_manager.config import (  # noqa: E402
 from spotdl_manager.runner import (  # noqa: E402
     FailedTrack,
     SpotDLRunner,
+    build_spotdl_command,
+    build_youtube_search_url,
+    classify_query,
+    extract_spotify_url,
     format_duration,
     index_songs_from_spotdl,
     load_failed_queue,
@@ -53,12 +75,13 @@ from spotdl_manager.runner import (  # noqa: E402
 
 class ConfigTests(unittest.TestCase):
     def test_version_and_defaults(self) -> None:
-        self.assertEqual(__version__, "1.1.0")
+        self.assertEqual(__version__, "1.3.0")
         cfg = AppConfig()
         self.assertEqual(cfg.destination_dir, DEFAULT_DESTINATION)
         self.assertEqual(cfg.destination_dir, "/media/linux/A8C09A88C09A5BFE/Music")
         self.assertEqual(cfg.audio_format, "mp3")
         self.assertEqual(cfg.organization_preset, "artist_year_album")
+        self.assertEqual(cfg.ai_count, "auto")
         self.assertTrue(cfg.auto_retry_failed)
         self.assertIn("{artist}/{year} - {album}/", cfg.build_output_pattern())
 
@@ -100,6 +123,7 @@ class ConfigTests(unittest.TestCase):
                 audio_format="flac",
                 bitrate="320k",
                 organization_preset="year_artist",
+                ai_count="12",
             )
             save_config(cfg, path=cfg_file, sync_spotdl=False)
             sync_to_spotdl_config(cfg, spotdl_cfg_path=spotdl_cfg)
@@ -107,6 +131,7 @@ class ConfigTests(unittest.TestCase):
             loaded = load_config(path=cfg_file)
             self.assertEqual(loaded.audio_format, "flac")
             self.assertEqual(loaded.organization_preset, "year_artist")
+            self.assertEqual(loaded.ai_count, "12")
             self.assertEqual(
                 loaded.build_output_pattern(),
                 f"{tmp_path / 'Music'}/{{year}}/{{artist}}/{{title}}.{{output-ext}}",
@@ -165,6 +190,105 @@ class ConfigTests(unittest.TestCase):
             after_remove = remove_playlist_profile(updated, "Chill")
             self.assertEqual(len(after_remove), 1)
             self.assertEqual(after_remove[0].name, "Workout Mix")
+
+    def test_queue_items_and_history_persistence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            q_file = tmp_path / "queue.json"
+            h_file = tmp_path / "history.json"
+
+            items = [
+                QueueItem(query="https://open.spotify.com/track/111", enabled=True),
+                QueueItem(query="The Weeknd - Blinding Lights", enabled=False),
+            ]
+            save_queue_items(items, path=q_file)
+            loaded_q = load_queue_items(path=q_file)
+            self.assertEqual(len(loaded_q), 2)
+            self.assertTrue(loaded_q[0].enabled)
+            self.assertFalse(loaded_q[1].enabled)
+
+            append_history(
+                DownloadHistoryEntry(
+                    timestamp="2026-12-14 17:00:00",
+                    action="Download",
+                    queries=["https://open.spotify.com/track/111"],
+                    destination=str(tmp_path / "Music"),
+                    succeeded_count=1,
+                ),
+                path=h_file,
+            )
+            hist = load_history(path=h_file)
+            self.assertEqual(len(hist), 1)
+            self.assertEqual(hist[0].succeeded_count, 1)
+            clear_history(path=h_file)
+            self.assertEqual(load_history(path=h_file), [])
+
+    def test_classify_query_and_advanced_command_flags(self) -> None:
+        self.assertEqual(classify_query("")[0], "empty")
+        self.assertEqual(
+            classify_query("https://open.spotify.com/intl-en/playlist/123")[0],
+            "playlist",
+        )
+        self.assertEqual(
+            classify_query("https://open.spotify.com/album/123")[0], "album"
+        )
+        self.assertEqual(
+            classify_query("https://open.spotify.com/track/123")[0], "track"
+        )
+        self.assertEqual(
+            classify_query("https://open.spotify.com/artist/123")[0], "artist"
+        )
+        self.assertEqual(
+            classify_query("https://youtu.be/abc|https://open.spotify.com/track/1")[0],
+            "pair",
+        )
+        self.assertEqual(
+            classify_query("https://www.youtube.com/watch?v=abc")[0], "youtube"
+        )
+        self.assertEqual(classify_query("/tmp/batch.spotdl")[0], "file")
+        self.assertEqual(classify_query("saved")[0], "library")
+        self.assertEqual(classify_query("Daft Punk - Get Lucky")[0], "search")
+        self.assertEqual(
+            extract_spotify_url("https://youtu.be/abc|https://open.spotify.com/track/1"),
+            "https://open.spotify.com/track/1",
+        )
+        self.assertEqual(
+            normalize_spotify_url("https://open.spotify.com/intl-es/track/123?si=xyz"),
+            "https://open.spotify.com/track/123",
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cookies = tmp_path / "cookies.txt"
+            cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+            cfg = AppConfig(
+                destination_dir=str(tmp_path / "Music"),
+                audio_providers_mode="ytm_yt_sc",
+                max_retries=4,
+                generate_lrc=True,
+                sponsor_block=True,
+                skip_explicit=True,
+                use_archive=True,
+                generate_m3u=True,
+                scan_for_songs=True,
+                cookie_file=str(cookies),
+            )
+            with mock.patch("spotdl_manager.runner.ARCHIVE_FILE", tmp_path / "archive.txt"):
+                cmd = build_spotdl_command(
+                    spotdl_bin=Path("/usr/bin/spotdl"),
+                    queries=["https://open.spotify.com/track/123"],
+                    cfg=cfg,
+                    save_file=tmp_path / "save.spotdl",
+                    errors_file=tmp_path / "errors.txt",
+                )
+            self.assertIn("--sponsor-block", cmd)
+            self.assertIn("--skip-explicit", cmd)
+            self.assertIn("--archive", cmd)
+            self.assertIn("--m3u", cmd)
+            self.assertIn("--scan-for-songs", cmd)
+            self.assertIn("--cookie-file", cmd)
+            self.assertIn("synced", cmd)
+            self.assertIn("soundcloud", cmd)
 
 
 class QueryAndErrorParsingTests(unittest.TestCase):
@@ -626,9 +750,160 @@ elif op == "download":
                 self.assertEqual(rc2, 0)
                 self.assertEqual(load_playlists(pl_file), [])
 
+    def test_cli_queue_and_history_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            q_file = tmp_path / "queue.json"
+            h_file = tmp_path / "history.json"
+            with mock.patch("spotdl_manager.__main__.load_queue_items", side_effect=lambda: load_queue_items(q_file)), \
+                 mock.patch("spotdl_manager.__main__.save_queue_items", side_effect=lambda items: save_queue_items(items, q_file)), \
+                 mock.patch("spotdl_manager.__main__.load_history", side_effect=lambda: load_history(h_file)), \
+                 mock.patch("spotdl_manager.__main__.clear_history", side_effect=lambda: clear_history(h_file)), \
+                 mock.patch("spotdl_manager.__main__.ensure_dirs"):
+                rc = cli_main(["queue", "--add", "https://open.spotify.com/track/1", "Artist - Song"])
+                self.assertEqual(rc, 0)
+                self.assertEqual(len(load_queue_items(q_file)), 2)
+
+                rc_rm = cli_main(["queue", "--remove", "https://open.spotify.com/track/1?si=abc"])
+                self.assertEqual(rc_rm, 0)
+                self.assertEqual(len(load_queue_items(q_file)), 1)
+
+                rc_clr = cli_main(["queue", "--clear"])
+                self.assertEqual(rc_clr, 0)
+                self.assertEqual(load_queue_items(q_file), [])
+
+                rc_hist = cli_main(["history", "--clear"])
+                self.assertEqual(rc_hist, 0)
+
+    def test_library_scanner_new_command_flags_and_youtube_search_url(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            music = tmp_path / "Music"
+            (music / "Artist").mkdir(parents=True)
+            (music / "Artist" / "song1.mp3").write_bytes(b"a" * 2048)
+            (music / "Artist" / "song2.flac").write_bytes(b"b" * 4096)
+            (music / "Artist" / "song1.lrc").write_text("[00:01.00] Hi\n", encoding="utf-8")
+            (music / "_Failed_Downloads").mkdir()
+            (music / "_Failed_Downloads" / "ignored.mp3").write_bytes(b"c" * 1024)
+
+            stats = scan_music_library(str(music))
+            self.assertTrue(stats.exists)
+            self.assertEqual(stats.total_files, 2)
+            self.assertEqual(stats.total_bytes, 6144)
+            self.assertEqual(stats.lrc_count, 1)
+            self.assertEqual(stats.by_format, {"mp3": 1, "flac": 1})
+            self.assertEqual(stats.formatted_size(), "6 KB")
+
+            self.assertEqual(cli_main(["library", "--dest", str(music)]), 0)
+            self.assertEqual(
+                normalize_spotify_url("https://open.spotify.com/embed/track/999?si=abc"),
+                "https://open.spotify.com/track/999",
+            )
+            self.assertIn(
+                "search_query=The+Weeknd+-+Blinding+Lights",
+                build_youtube_search_url("The Weeknd - Blinding Lights"),
+            )
+
+            cfg = AppConfig(
+                destination_dir=str(music),
+                ytm_data=True,
+                playlist_retain_track_cover=True,
+                preload_urls=True,
+                proxy="http://127.0.0.1:8888",
+                yt_dlp_args="--geo-bypass",
+                max_filename_length=120,
+            )
+            cmd = build_spotdl_command(
+                spotdl_bin=Path("/usr/bin/spotdl"),
+                queries=["https://open.spotify.com/track/999"],
+                cfg=cfg,
+                save_file=tmp_path / "s.spotdl",
+                errors_file=tmp_path / "e.txt",
+            )
+            self.assertIn("--ytm-data", cmd)
+            self.assertIn("--playlist-retain-track-cover", cmd)
+            self.assertIn("--preload", cmd)
+            self.assertIn("--proxy", cmd)
+            self.assertIn("--yt-dlp-args", cmd)
+            self.assertIn("--max-filename-length", cmd)
+
+    def test_ai_picker_parsing_prompt_and_cli_integration(self) -> None:
+        self.assertEqual(parse_ai_song_count(""), (None, ""))
+        self.assertEqual(parse_ai_song_count("Auto"), (None, ""))
+        self.assertEqual(parse_ai_song_count("7"), (7, ""))
+        self.assertEqual(parse_ai_song_count("12 songs"), (12, ""))
+        self.assertTrue(parse_ai_song_count("0")[1])
+        self.assertTrue(parse_ai_song_count("-3")[1])
+        self.assertTrue(parse_ai_song_count("101")[1])
+        self.assertTrue(parse_ai_song_count("abc")[1])
+
+        raw_fenced = """Here are my picks:
+```json
+[
+  {"artist": "Kavinsky", "title": "Nightcall", "reason": "Iconic dark synthwave drive track"},
+  {"artist": "The Midnight", "title": "Sunset", "reason": "Warm nostalgic synth atmosphere"}
+]
+```"""
+        picks = parse_ai_picks_response(raw_fenced)
+        self.assertEqual(len(picks), 2)
+        self.assertEqual(picks[0].query, "Kavinsky - Nightcall")
+        self.assertIn("synthwave", picks[0].reason)
+
+        plain_lines = "1. Daft Punk - Veridis Quo — Smooth late night groove\n2. M83 - Midnight City"
+        picks2 = parse_ai_picks_response(plain_lines)
+        self.assertEqual(len(picks2), 2)
+        self.assertEqual(picks2[1].query, "M83 - Midnight City")
+
+        prompt = build_ai_song_prompt(
+            "Pick 1 chill song",
+            count=1,
+            avoid_tracks=["Artist X - Old Song"],
+            match_tracks=["Kavinsky - Nightcall"],
+        )
+        self.assertIn("Pick exactly 1 song(s).", prompt)
+        self.assertIn("Artist X - Old Song", prompt)
+        self.assertIn("Kavinsky - Nightcall", prompt)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            music = tmp_path / "Music"
+            (music / "The Weeknd").mkdir(parents=True)
+            (music / "The Weeknd" / "09 - Blinding Lights.mp3").write_bytes(b"mp3")
+            sampled = sample_library_tracks(str(music))
+            self.assertEqual(sampled, ["The Weeknd - Blinding Lights"])
+
+            fake_agy = tmp_path / "agy"
+            fake_agy.write_text(
+                '#!/usr/bin/env python3\nimport json\nprint(json.dumps([{"artist": "Tycho", "title": "Awake", "reason": "Chill atmospheric pick"}]))\n',
+                encoding="utf-8",
+            )
+            fake_agy.chmod(fake_agy.stat().st_mode | stat.S_IEXEC)
+
+            cfg = AppConfig(destination_dir=str(music), ai_backend="agy")
+            with mock.patch("spotdl_manager.ai_picker.find_agy_binary", return_value=fake_agy), \
+                 mock.patch("spotdl_manager.config.find_agy_binary", return_value=fake_agy):
+                bkey, _ = detect_ai_backend(cfg)
+                self.assertEqual(bkey, "agy")
+                res = ask_ai_for_songs("Pick a chill song", cfg, count=1)
+                self.assertEqual(res.error_message, "")
+                self.assertEqual(len(res.picks), 1)
+                self.assertEqual(res.picks[0].query, "Tycho - Awake")
+
+                bad_count = ask_ai_for_songs("Pick chill songs", cfg, count=0)
+                self.assertIn("between 1 and 100", bad_count.error_message)
+
+            q_file = tmp_path / "queue.json"
+            with mock.patch("spotdl_manager.__main__.ask_ai_for_songs", return_value=res), \
+                 mock.patch("spotdl_manager.__main__.load_queue_items", side_effect=lambda: load_queue_items(q_file)), \
+                 mock.patch("spotdl_manager.__main__.save_queue_items", side_effect=lambda items: save_queue_items(items, q_file)), \
+                 mock.patch("spotdl_manager.__main__.ensure_dirs"):
+                rc = cli_main(["ai", "Pick a chill song", "--add-boxes"])
+                self.assertEqual(rc, 0)
+                self.assertEqual([i.query for i in load_queue_items(q_file)], ["Tycho - Awake"])
+
 
 class GuiVisibilityTests(unittest.TestCase):
-    def test_activate_shows_window_and_children(self) -> None:
+    def test_activate_shows_window_and_queue_box_add_delete(self) -> None:
         try:
             import gi
 
@@ -643,26 +918,170 @@ class GuiVisibilityTests(unittest.TestCase):
 
         from spotdl_manager.gui import SpotDLManagerApp
 
-        app = SpotDLManagerApp()
-        app.set_flags(Gio.ApplicationFlags.NON_UNIQUE)
-        state = {"win_visible": False, "child_visible": False, "notebook_visible": False}
+        with tempfile.TemporaryDirectory() as tmp:
+            q_file = Path(tmp) / "queue.json"
+            with mock.patch("spotdl_manager.gui.load_queue_items", side_effect=lambda: load_queue_items(q_file)), \
+                 mock.patch("spotdl_manager.gui.save_queue_items", side_effect=lambda items: save_queue_items(items, q_file)):
+                app = SpotDLManagerApp()
+                app.set_flags(Gio.ApplicationFlags.NON_UNIQUE)
+                state = {
+                    "win_visible": False,
+                    "child_visible": False,
+                    "notebook_visible": False,
+                    "added_count": 0,
+                    "after_delete_count": 0,
+                    "after_dedupe_count": 0,
+                    "moved_first": "",
+                    "session_count": 0,
+                    "ai_picks_count": 0,
+                    "ai_store_rows": 0,
+                    "ai_tab_active": False,
+                    "ai_dl_queries": [],
+                    "ai_unchecked_error": "",
+                    "ai_fallback_dl_queries": [],
+                    "ai_custom_count_cfg": "",
+                    "ai_worker_count": None,
+                    "ai_invalid_error": "",
+                    "active_queries": [],
+                }
 
-        def check_and_quit() -> bool:
-            win = app.props.active_window
-            if win is not None:
-                state["win_visible"] = win.get_visible()
-                child = win.get_child()
-                state["child_visible"] = bool(child and child.get_visible())
-                state["notebook_visible"] = win.notebook.get_visible()
-            app.quit()
-            return False
+                def check_and_quit() -> bool:
+                    win = app.props.active_window
+                    if win is not None:
+                        state["win_visible"] = win.get_visible()
+                        child = win.get_child()
+                        state["child_visible"] = bool(child and child.get_visible())
+                        state["notebook_visible"] = win.notebook.get_visible()
 
-        GLib.timeout_add(100, check_and_quit)
-        app.run(None)
+                        win._on_clear_input_clicked(win.clear_input_btn)
+                        row1 = win._add_queue_box(
+                            QueueItem(query="https://open.spotify.com/track/111", enabled=True),
+                            focus=False,
+                        )
+                        row2 = win._add_queue_box(
+                            QueueItem(query="The Weeknd - Blinding Lights", enabled=True),
+                            focus=False,
+                        )
+                        win._add_queue_box(
+                            QueueItem(query="https://open.spotify.com/track/111?si=dup", enabled=True),
+                            focus=False,
+                        )
+                        state["added_count"] = len(win.queue_rows)
+                        win._on_deduplicate_boxes_clicked(win.dedupe_boxes_btn)
+                        state["after_dedupe_count"] = len(win.queue_rows)
+                        win._on_box_move(row2, -1)
+                        state["moved_first"] = win.queue_rows[0].get_query()
+                        row1.check.set_active(False)
+                        state["active_queries"] = win._get_input_queries() or []
+                        win._on_box_delete(row1)
+                        state["after_delete_count"] = len(win.queue_rows)
+                        win._on_track_event("downloaded", "The Weeknd - Blinding Lights", "https://open.spotify.com/track/111")
+                        state["session_count"] = win._session_tracks_count
+
+                        win._on_ai_pick_finished(
+                            AIPickResult(
+                                picks=[
+                                    AIPick(artist="Kavinsky", title="Nightcall", reason="Synthwave"),
+                                    AIPick(artist="Tycho", title="Awake", reason="Ambient"),
+                                ],
+                                backend_used="agy",
+                                model_used="gemini-4-hydrogen-low",
+                            ),
+                            win.config,
+                            auto_download=False,
+                        )
+                        state["ai_picks_count"] = len(win.ai_picks)
+                        state["ai_store_rows"] = len(win.ai_store)
+                        state["ai_tab_active"] = (
+                            win.notebook.get_nth_page(win.notebook.get_current_page())
+                            is win.ai_page
+                        )
+
+                        dl_calls = []
+                        with mock.patch.object(
+                            win,
+                            "_start_download",
+                            side_effect=lambda q, _cfg, active_rows=None: dl_calls.append(list(q)),
+                        ):
+                            win._on_download_clicked(win.download_btn)
+                        state["ai_dl_queries"] = dl_calls[0] if dl_calls else []
+
+                        win._set_all_ai_picks_checked(False)
+                        unchecked_errors = []
+                        with mock.patch.object(
+                            win,
+                            "_show_error",
+                            side_effect=lambda t, m: unchecked_errors.append((t, m)),
+                        ):
+                            win._on_download_clicked(win.download_btn)
+                        state["ai_unchecked_error"] = (
+                            unchecked_errors[0][0] if unchecked_errors else ""
+                        )
+
+                        win._set_all_ai_picks_checked(True)
+                        win._on_clear_input_clicked(win.clear_input_btn)
+                        win.notebook.set_current_page(0)
+                        fallback_calls = []
+                        with mock.patch.object(
+                            win,
+                            "_start_download",
+                            side_effect=lambda q, _cfg, active_rows=None: fallback_calls.append(list(q)),
+                        ):
+                            win._on_download_clicked(win.download_btn)
+                        state["ai_fallback_dl_queries"] = (
+                            fallback_calls[0] if fallback_calls else []
+                        )
+
+                        win._on_ai_add_to_boxes_clicked(win.ai_add_boxes_btn)
+
+                        win.ai_prompt_entry.set_text("late night synthwave")
+                        win.ai_count_entry.set_text("12")
+                        state["ai_custom_count_cfg"] = win._read_widgets_into_config().ai_count
+                        captured_counts = []
+                        with mock.patch.object(
+                            win,
+                            "_ai_pick_worker",
+                            side_effect=lambda _p, c, _cfg, _auto: captured_counts.append(c),
+                        ), mock.patch("spotdl_manager.gui.save_config"):
+                            win._start_ai_pick(auto_download=True)
+                        state["ai_worker_count"] = captured_counts[0] if captured_counts else None
+                        win._set_running_state(False)
+
+                        win.ai_count_entry.set_text("0")
+                        errors = []
+                        with mock.patch.object(
+                            win, "_show_error", side_effect=lambda t, m: errors.append((t, m))
+                        ):
+                            win._start_ai_pick(auto_download=False)
+                        state["ai_invalid_error"] = errors[0][0] if errors else ""
+                    app.quit()
+                    return False
+
+                GLib.timeout_add(100, check_and_quit)
+                app.run(None)
 
         self.assertTrue(state["win_visible"])
         self.assertTrue(state["child_visible"])
         self.assertTrue(state["notebook_visible"])
+        self.assertEqual(state["added_count"], 3)
+        self.assertEqual(state["after_dedupe_count"], 2)
+        self.assertEqual(state["moved_first"], "The Weeknd - Blinding Lights")
+        self.assertEqual(state["active_queries"], ["The Weeknd - Blinding Lights"])
+        self.assertEqual(state["after_delete_count"], 1)
+        self.assertEqual(state["session_count"], 1)
+        self.assertEqual(state["ai_picks_count"], 2)
+        self.assertEqual(state["ai_store_rows"], 2)
+        self.assertTrue(state["ai_tab_active"])
+        self.assertEqual(
+            state["ai_dl_queries"], ["Kavinsky - Nightcall", "Tycho - Awake"]
+        )
+        self.assertEqual(state["ai_unchecked_error"], "No Picked Songs Checked")
+        self.assertEqual(
+            state["ai_fallback_dl_queries"], ["Kavinsky - Nightcall", "Tycho - Awake"]
+        )
+        self.assertEqual(state["ai_custom_count_cfg"], "12")
+        self.assertEqual(state["ai_worker_count"], 12)
+        self.assertEqual(state["ai_invalid_error"], "Invalid Song Count")
 
 
 if __name__ == "__main__":

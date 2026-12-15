@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import codecs
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
+import selectors
 import shutil
 import subprocess
 import tempfile
@@ -219,7 +221,7 @@ def _sync_folders_into_staging(
         shutil.copytree(
             src_folder,
             dest_folder,
-            symlinks=False,
+            symlinks=True,
             ignore=shutil.ignore_patterns(*skip_dirs),
         )
 
@@ -242,27 +244,52 @@ def _run_git(
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
+        bufsize=0,
     ) as proc:
         lines: list[str] = []
         assert proc.stdout is not None
-        while True:
-            if cancel_event and cancel_event.is_set():
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                raise UploadError("Upload cancelled by user.")
-            line = proc.stdout.readline()
-            if not line and proc.poll() is not None:
-                break
-            if line:
-                cleaned = redact_secrets(line.rstrip("\n"), token)
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        pending = ""
+
+        def _emit_chunk(text_chunk: str, *, flush: bool = False) -> None:
+            nonlocal pending
+            pending += text_chunk.replace("\r\n", "\n").replace("\r", "\n")
+            while "\n" in pending:
+                raw_line, pending = pending.split("\n", 1)
+                cleaned = redact_secrets(raw_line, token)
+                lines.append(cleaned)
+                log(f"  {cleaned}")
+            if flush and pending:
+                cleaned = redact_secrets(pending, token)
+                pending = ""
                 lines.append(cleaned)
                 log(f"  {cleaned}")
 
+        sel = selectors.DefaultSelector()
+        sel.register(proc.stdout, selectors.EVENT_READ)
+        fd = proc.stdout.fileno()
+        try:
+            while True:
+                if cancel_event and cancel_event.is_set():
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                    raise UploadError("Upload cancelled by user.")
+
+                events = sel.select(timeout=0.1)
+                if not events:
+                    continue
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    break
+                _emit_chunk(decoder.decode(chunk))
+        finally:
+            sel.close()
+
+        _emit_chunk(decoder.decode(b"", final=True), flush=True)
         rc = proc.wait()
     output = "\n".join(lines)
     if check and rc != 0:

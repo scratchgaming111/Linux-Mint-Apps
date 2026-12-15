@@ -1,3 +1,3 @@
-"""Deb Manager — Local .deb package discovery, drag-and-drop installer, and updater."""
+"""Deb Manager — System-wide software updater and local .deb package manager."""
 
-__version__ = "1.1.0"
+__version__ = "1.5.0"

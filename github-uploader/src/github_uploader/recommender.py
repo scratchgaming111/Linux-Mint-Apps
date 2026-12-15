@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import re
 
@@ -91,13 +92,18 @@ def _detect_languages(folder: Path) -> list[str]:
     ]
     for label, globs in checks:
         for pattern in globs:
-            if "/" in pattern:
-                if (folder / pattern).exists():
+            try:
+                if "/" in pattern:
+                    if (folder / pattern).exists():
+                        langs.append(label)
+                        break
+                elif any(folder.glob(pattern)) or (
+                    (folder / "src").exists() and any((folder / "src").glob(pattern))
+                ):
                     langs.append(label)
                     break
-            elif any(folder.glob(pattern)) or any((folder / "src").glob(pattern)) if (folder / "src").exists() else any(folder.glob(pattern)):
-                langs.append(label)
-                break
+            except OSError:
+                continue
     return langs
 
 
@@ -131,30 +137,40 @@ def inspect_folder(path: Path, *, scan_children: bool = True) -> FolderSummary:
     except OSError:
         pass
 
-    try:
-        for item in resolved.rglob("*"):
-            parts = item.relative_to(resolved).parts
-            if item.is_dir() and item.name == ".git" and len(parts) > 1:
-                if item not in summary.nested_git_dirs:
-                    summary.nested_git_dirs.append(item)
+    # Walk with in-place directory pruning so huge trees (.git, node_modules, build, venv)
+    # are skipped immediately instead of stalling the UI for tens of seconds.
+    def _ignore_walk_error(_err: OSError) -> None:
+        return None
+
+    for root, dirs, files in os.walk(
+        resolved,
+        topdown=True,
+        followlinks=False,
+        onerror=_ignore_walk_error,
+    ):
+        root_path = Path(root)
+        if root_path != resolved and ".git" in dirs:
+            git_dir = root_path / ".git"
+            if git_dir not in summary.nested_git_dirs:
+                summary.nested_git_dirs.append(git_dir)
+        dirs[:] = [d for d in dirs if d not in IGNORED_SCAN_DIRS]
+
+        for fname in files:
+            item = root_path / fname
+            try:
+                if not item.is_file():
+                    continue
+                size = item.stat().st_size
+            except OSError:
                 continue
-            if any(part in IGNORED_SCAN_DIRS for part in parts):
-                continue
-            if item.is_file():
-                summary.file_count += 1
-                try:
-                    size = item.stat().st_size
-                except OSError:
-                    size = 0
-                summary.total_bytes += size
-                if item.suffix == ".deb":
-                    summary.has_deb_files = True
-                if size >= LARGE_FILE_BYTES:
-                    summary.large_files.append((item, size))
-                if item.name in SENSITIVE_FILENAMES:
-                    summary.sensitive_files.append(item)
-    except OSError:
-        pass
+            summary.file_count += 1
+            summary.total_bytes += size
+            if item.suffix == ".deb":
+                summary.has_deb_files = True
+            if size >= LARGE_FILE_BYTES:
+                summary.large_files.append((item, size))
+            if fname in SENSITIVE_FILENAMES:
+                summary.sensitive_files.append(item)
 
     return summary
 

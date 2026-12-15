@@ -16,16 +16,20 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote_plus, urlencode, urlsplit, urlunsplit
 
 from .config import (
+    ARCHIVE_FILE,
     CONFIG_DIR,
     FAILED_QUEUE_FILE,
     FAILED_TXT_FILE,
+    HISTORY_FILE,
     SESSIONS_DIR,
     SYNC_CACHE_DIR,
     AppConfig,
+    DownloadHistoryEntry,
     PlaylistProfile,
+    append_history,
     ensure_dirs,
     find_ffmpeg_binary,
     find_spotdl_binary,
@@ -50,6 +54,17 @@ _BARE_EXCEPTION_RE = re.compile(
 )
 _DECORATIVE_LINE_RE = re.compile(r"^[-=_*~]{3,}$")
 _TRAILING_ERROR_RE = re.compile(r"\b[A-Za-z0-9_.]*(?:Error|Exception)\s*:")
+_SPOTIFY_INTL_RE = re.compile(r"^/intl-[a-zA-Z-]+(/.*)$")
+_SPOTIFY_EMBED_RE = re.compile(r"^/embed(/.*)$")
+_SPOTIFY_LIBRARY_KEYWORDS = frozenset(
+    {
+        "saved",
+        "all-user-playlists",
+        "all-saved-playlists",
+        "all-user-followed-artists",
+        "all-user-saved-albums",
+    }
+)
 
 
 @dataclass
@@ -143,13 +158,21 @@ def _normalize_single_url(raw: str) -> str:
     parts = urlsplit(s)
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return s
+    path = parts.path
+    if parts.netloc.lower() == "open.spotify.com":
+        m_intl = _SPOTIFY_INTL_RE.match(path)
+        if m_intl:
+            path = m_intl.group(1)
+        m_embed = _SPOTIFY_EMBED_RE.match(path)
+        if m_embed:
+            path = m_embed.group(1)
     kept_params = [
         (k, v)
         for k, v in parse_qsl(parts.query, keep_blank_values=True)
         if not _is_tracking_param(k)
     ]
     clean_query = urlencode(kept_params, doseq=True)
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, clean_query, ""))
+    return urlunsplit((parts.scheme, parts.netloc, path, clean_query, ""))
 
 
 def normalize_spotify_url(url: str) -> str:
@@ -158,6 +181,63 @@ def normalize_spotify_url(url: str) -> str:
     if "|" in s and "http" in s:
         return "|".join(_normalize_single_url(part) for part in s.split("|"))
     return _normalize_single_url(s)
+
+
+def classify_query(query: str) -> Tuple[str, str]:
+    """Classify a queue box query into (kind_key, human_badge_label)."""
+    q = query.strip()
+    if not q:
+        return ("empty", "Empty")
+
+    low = q.lower()
+    if low.endswith(".spotdl"):
+        return ("file", "Batch File")
+    if "|" in q and "http" in low:
+        return ("pair", "YT | Spotify")
+    if low in _SPOTIFY_LIBRARY_KEYWORDS:
+        return ("library", "Library")
+
+    if "open.spotify.com/" in low or low.startswith("spotify:"):
+        if "/playlist/" in low or low.startswith("spotify:playlist:"):
+            return ("playlist", "Playlist")
+        if "/album/" in low or low.startswith("spotify:album:"):
+            return ("album", "Album")
+        if "/track/" in low or low.startswith("spotify:track:"):
+            return ("track", "Track")
+        if "/artist/" in low or low.startswith("spotify:artist:"):
+            return ("artist", "Artist")
+
+    if low.startswith("playlist:"):
+        return ("playlist", "Playlist")
+    if low.startswith("album:"):
+        return ("album", "Album")
+    if low.startswith("track:"):
+        return ("track", "Track")
+    if low.startswith("artist:"):
+        return ("artist", "Artist")
+
+    if any(host in low for host in ("youtube.com/", "youtu.be/", "music.youtube.com/")):
+        return ("youtube", "YouTube")
+
+    return ("search", "Song Search")
+
+
+def extract_spotify_url(query: str) -> str:
+    """Return the Spotify URL from a direct link or YouTube|Spotify pair, if present."""
+    q = query.strip()
+    if "|" in q:
+        for part in q.split("|"):
+            p = part.strip()
+            if "spotify.com" in p.lower() or p.lower().startswith("spotify:"):
+                return p
+    if "spotify.com" in q.lower() or q.lower().startswith("spotify:"):
+        return q
+    return ""
+
+
+def build_youtube_search_url(query_text: str) -> str:
+    """Build a YouTube search URL for finding a manual audio match."""
+    return f"https://www.youtube.com/results?search_query={quote_plus(query_text.strip())}"
 
 
 def format_duration(seconds: Any) -> str:
@@ -637,15 +717,66 @@ def build_spotdl_command(
         cmd.extend(["--restrict", cfg.restrict_mode])
 
     if retry_mode:
-        cmd.extend(["--audio", "youtube-music", "youtube", "--max-retries", "5"])
-    elif cfg.extra_audio_fallback:
-        cmd.extend(["--audio", "youtube-music", "youtube"])
+        retry_providers = ["youtube-music", "youtube"]
+        for p in cfg.effective_audio_providers():
+            if p not in retry_providers:
+                retry_providers.append(p)
+        cmd.extend(["--audio", *retry_providers, "--max-retries", "5"])
+    else:
+        providers = cfg.effective_audio_providers()
+        cmd.extend(["--audio", *providers, "--max-retries", str(cfg.max_retries)])
 
     if cfg.generate_lrc:
-        cmd.append("--generate-lrc")
+        cmd.extend(
+            [
+                "--generate-lrc",
+                "--lyrics",
+                "synced",
+                "genius",
+                "musixmatch",
+                "azlyrics",
+            ]
+        )
 
     if cfg.playlist_numbering:
         cmd.append("--playlist-numbering")
+
+    if cfg.playlist_retain_track_cover:
+        cmd.append("--playlist-retain-track-cover")
+
+    if cfg.preload_urls and not retry_mode:
+        cmd.append("--preload")
+
+    if cfg.ytm_data:
+        cmd.append("--ytm-data")
+
+    if cfg.sponsor_block:
+        cmd.append("--sponsor-block")
+
+    if cfg.skip_explicit:
+        cmd.append("--skip-explicit")
+
+    if cfg.scan_for_songs:
+        cmd.append("--scan-for-songs")
+
+    if cfg.use_archive:
+        ARCHIVE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        cmd.extend(["--archive", str(ARCHIVE_FILE)])
+
+    if cfg.generate_m3u and not retry_mode:
+        cmd.append("--m3u")
+
+    if cfg.cookie_file and Path(cfg.cookie_file).is_file():
+        cmd.extend(["--cookie-file", cfg.cookie_file])
+
+    if cfg.proxy.strip():
+        cmd.extend(["--proxy", cfg.proxy.strip()])
+
+    if cfg.yt_dlp_args.strip():
+        cmd.extend(["--yt-dlp-args", cfg.yt_dlp_args.strip()])
+
+    if cfg.max_filename_length > 0:
+        cmd.extend(["--max-filename-length", str(cfg.max_filename_length)])
 
     if ffmpeg_bin is not None:
         cmd.extend(["--ffmpeg", str(ffmpeg_bin)])
@@ -685,11 +816,13 @@ class SpotDLRunner:
         on_status: Optional[Callable[[str], None]] = None,
         on_progress: Optional[Callable[[int, int, str], None]] = None,
         on_rate_limit: Optional[Callable[[str], None]] = None,
+        on_track_event: Optional[Callable[[str, str, str], None]] = None,
     ) -> None:
         self.on_log = on_log or (lambda _msg: None)
         self.on_status = on_status or (lambda _msg: None)
         self.on_progress = on_progress or (lambda _done, _total, _label: None)
         self.on_rate_limit = on_rate_limit or (lambda _line: None)
+        self.on_track_event = on_track_event or (lambda _kind, _label, _url: None)
         self._lock = threading.Lock()
         self._active_proc: Optional[subprocess.Popen[str]] = None
         self._cancelled = False
@@ -804,6 +937,7 @@ class SpotDLRunner:
                     if track_url:
                         succeeded_urls.append(track_url)
                     processed_count += 1
+                    self.on_track_event("downloaded", track_label, track_url)
                     self.on_status(f"{phase_label}: {track_label}")
                     self.on_progress(
                         processed_count,
@@ -819,8 +953,10 @@ class SpotDLRunner:
                     processed_count += 1
                     if skip_target.startswith("http"):
                         succeeded_urls.append(skip_target)
+                        self.on_track_event("skipped", skip_target, skip_target)
                     else:
                         succeeded_labels.append(skip_target)
+                        self.on_track_event("skipped", skip_target, "")
                     self.on_status(f"{phase_label}: Skipping {skip_target}")
                     self.on_progress(
                         processed_count,
@@ -990,6 +1126,8 @@ class SpotDLRunner:
 
         if not cfg.auto_retry_failed:
             summary.remaining_failed = failed_p1
+            for f_item in failed_p1:
+                self.on_track_event("failed", f_item.display_label(), f_item.query)
             self.on_status(
                 f"Done with {len(failed_p1)} failed song(s) set aside for manual retry."
             )
@@ -1024,6 +1162,8 @@ class SpotDLRunner:
             summary.cancelled = True
             self.on_status("Retry phase cancelled by user.")
         elif remaining:
+            for f_item in remaining:
+                self.on_track_event("failed", f_item.display_label(), f_item.query)
             self.on_status(
                 f"Finished: {summary.succeeded_count} downloaded "
                 f"({summary.recovered_on_retry_count} recovered on retry), "
@@ -1087,6 +1227,8 @@ class SpotDLRunner:
             summary.cancelled = True
             self.on_status("Retry cancelled by user.")
         elif remaining:
+            for f_item in remaining:
+                self.on_track_event("failed", f_item.display_label(), f_item.query)
             self.on_status(
                 f"Retry finished: {summary.recovered_on_retry_count} recovered, "
                 f"{len(remaining)} still failed."
@@ -1163,7 +1305,13 @@ class SpotDLRunner:
             if t.song_json and t.query:
                 songs_by_url.setdefault(normalize_spotify_url(t.query), t.song_json)
 
-        prev_attempts = {normalize_spotify_url(t.query): t.attempts for t in tracks}
+        prev_by_key: Dict[str, FailedTrack] = {}
+        for t in tracks:
+            prev_by_key[normalize_spotify_url(t.query)] = t
+            sp_url = extract_spotify_url(t.query)
+            if sp_url:
+                prev_by_key.setdefault(normalize_spotify_url(sp_url), t)
+
         failed_p2 = parse_errors_file(
             errors_file_p2, songs_by_url=songs_by_url, attempt_num=2
         )
@@ -1192,8 +1340,21 @@ class SpotDLRunner:
 
         for item in failed_p2:
             key = normalize_spotify_url(item.query)
-            if key in prev_attempts:
-                item.attempts = prev_attempts[key] + 1
+            prev = prev_by_key.get(key)
+            if prev is None:
+                sp = extract_spotify_url(item.query)
+                if sp:
+                    prev = prev_by_key.get(normalize_spotify_url(sp))
+            if prev is not None:
+                item.attempts = prev.attempts + 1
+                # Preserve paired YouTubeURL|SpotifyURL query if spotdl logged only Spotify URL
+                if "|" in prev.query and "|" not in item.query:
+                    item.query = prev.query
+                if not item.title and prev.title:
+                    item.title = prev.title
+                    item.artist = prev.artist
+                    item.album = prev.album
+                    item.year = prev.year
 
         return failed_p2
 
@@ -1217,11 +1378,25 @@ class SpotDLRunner:
             overwrite_mode="skip",
             restrict_mode=base_cfg.restrict_mode,
             threads=base_cfg.threads,
+            max_retries=base_cfg.max_retries,
             auto_retry_failed=base_cfg.auto_retry_failed,
             save_failed_to_destination=base_cfg.save_failed_to_destination,
             generate_lrc=base_cfg.generate_lrc,
             playlist_numbering=base_cfg.playlist_numbering,
             extra_audio_fallback=base_cfg.extra_audio_fallback,
+            audio_providers_mode=base_cfg.audio_providers_mode,
+            sponsor_block=base_cfg.sponsor_block,
+            skip_explicit=base_cfg.skip_explicit,
+            use_archive=base_cfg.use_archive,
+            generate_m3u=base_cfg.generate_m3u,
+            scan_for_songs=base_cfg.scan_for_songs,
+            cookie_file=base_cfg.cookie_file,
+            ytm_data=base_cfg.ytm_data,
+            playlist_retain_track_cover=base_cfg.playlist_retain_track_cover,
+            preload_urls=base_cfg.preload_urls,
+            proxy=base_cfg.proxy,
+            yt_dlp_args=base_cfg.yt_dlp_args,
+            max_filename_length=base_cfg.max_filename_length,
         )
 
         ok_dest, dest_msg = validate_destination_path(effective_cfg.destination_dir)
