@@ -74,7 +74,14 @@ def _extract_readme_summary(folder: Path) -> str:
                     for ln in readme.read_text(encoding="utf-8", errors="ignore").splitlines()
                 ]
                 for ln in lines:
-                    if ln and not ln.startswith("#") and not ln.startswith("!["):
+                    if (
+                        ln
+                        and not ln.startswith("#")
+                        and not ln.startswith("![")
+                        and not ln.startswith("[![")
+                        and not ln.startswith("<")
+                        and not re.match(r"^version\s*:", ln, re.IGNORECASE)
+                    ):
                         return ln[:240]
             except OSError:
                 pass

@@ -228,6 +228,16 @@ class TestRecommender(unittest.TestCase):
             self.assertEqual(rec_single.repo_name, "deb-manager")
             self.assertNotIn("\n*.deb\n", rec_single.gitignore_content)
 
+            # Badge links and Version lines in README.md should be skipped in favor of real text.
+            badged = projects_dir / "badged-app"
+            badged.mkdir()
+            (badged / "README.md").write_text(
+                "# Badged App\n\n[![License](https://img.shields.io/badge/x-y.svg)](https://example.com)\n\n"
+                "Version: `1.0.0`\n\nActual project description here.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(inspect_folder(badged).description, "Actual project description here.")
+
     def test_inspect_folder_prunes_ignored_directories_and_skips_broken_symlinks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "proj"
