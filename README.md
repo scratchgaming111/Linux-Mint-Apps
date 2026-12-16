@@ -18,3 +18,5 @@ Collection of 14 projects in `/home/linux/Projects`.
 - **tokyo-night-mint** — Tokyo Night Sapphire theme builder, Cinnamon/GTK/libadwaita configuration applier, and Mint-Y restore scripts for Linux Mint
 - **ventoy-manager** — Native USB Ventoy setup, ISO installer, and storage threshold guard
 - **vivobook_sound_fix** — ASUS Vivobook S14 Flip (`TP3407SA`) speaker audio fix (Rust TAS2781 I2C configurator, diagnostic CLI, and systemd/sleep hooks)
+
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/P5O62AWNJ3)
