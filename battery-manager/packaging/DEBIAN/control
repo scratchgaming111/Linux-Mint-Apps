@@ -1,0 +1,13 @@
+Package: battery-manager
+Version: 1.0.1
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, pkexec | policykit-1
+Recommends: gir1.2-ayatanaappindicator3-0.1, libnotify-bin, power-profiles-daemon
+Maintainer: linux <linux@localhost>
+Description: Native Linux Battery Health Manager (GUI, CLI, and daemon)
+ Battery Health Manager monitors laptop battery wear, cycle count, power draw,
+ and temperature from Linux sysfs, manages hardware charge thresholds with
+ reboot persistence, switches power profiles automatically on AC/battery
+ transitions, and logs historical telemetry to SQLite with Cairo charts.

@@ -148,6 +148,7 @@ class AppConfig:
     include_deb_files: bool = False
     auto_create_readme: bool = True
     auto_apply_gitignore: bool = True
+    exclude_env_files: bool = True
     token_fallback: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -185,6 +186,7 @@ class AppConfig:
             include_deb_files=bool(data.get("include_deb_files", False)),
             auto_create_readme=bool(data.get("auto_create_readme", True)),
             auto_apply_gitignore=bool(data.get("auto_apply_gitignore", True)),
+            exclude_env_files=bool(data.get("exclude_env_files", True)),
             token_fallback=str(data.get("token_fallback", "")),
         )
 

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1a1b26"/>
+      <stop offset="100%" stop-color="#24283b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#7aa2f7"/>
+      <stop offset="100%" stop-color="#41a6b5"/>
+    </linearGradient>
+    <linearGradient id="health" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#9ece6a"/>
+      <stop offset="100%" stop-color="#73daca"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)" stroke="#414868" stroke-width="3"/>
+  <!-- Battery terminal -->
+  <rect x="52" y="20" width="24" height="8" rx="3" fill="#7aa2f7"/>
+  <!-- Battery shell -->
+  <rect x="34" y="28" width="60" height="78" rx="11" fill="#16161e" stroke="url(#accent)" stroke-width="5"/>
+  <!-- Charge level bars -->
+  <rect x="43" y="76" width="42" height="20" rx="5" fill="url(#health)"/>
+  <rect x="43" y="52" width="42" height="18" rx="5" fill="url(#health)" opacity="0.88"/>
+  <!-- Shield / health heart pulse line -->
+  <path d="M44 43 L54 43 L59 35 L66 49 L71 41 L84 41" fill="none" stroke="#f7768e" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

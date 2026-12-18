@@ -47,6 +47,7 @@ from .hotkey import (
     ensure_aoh2_not_fullscreen,
     find_aoh2_window_id,
     focus_aoh2_window,
+    is_window_active,
 )
 
 
@@ -308,10 +309,19 @@ class ModMenuWindow(QMainWindow):
         self.auto_ai_btn.toggled.connect(self._on_auto_ai_toggled)
         hl.addWidget(self.auto_ai_btn)
 
-        self.global_ins_cb = QCheckBox("Ins (Fn+Del) Anywhere")
-        self.global_ins_cb.setToolTip("When unchecked, Ins (Fn+Del) only triggers while Age of History II or this menu is focused.")
+        self.global_ins_cb = QCheckBox("Ins / Ctrl+Shift+M Anywhere")
+        self.global_ins_cb.setToolTip(
+            "When unchecked, Ins (Fn+Del), Ctrl+Shift+M, and your custom key only trigger while Age of History II or this menu is focused."
+        )
         self.global_ins_cb.toggled.connect(self._on_ins_mode_changed)
         hl.addWidget(self.global_ins_cb)
+
+        self.bind_key_btn = QPushButton("Bind Extra Key")
+        self.bind_key_btn.setToolTip(
+            "Click and press any key (for example Fn+Ins if your laptop sends a different keycode) to bind it as an extra toggle key."
+        )
+        self.bind_key_btn.clicked.connect(self._start_bind_custom_key)
+        hl.addWidget(self.bind_key_btn)
 
         launch_btn = QPushButton("Launch AoH2")
         launch_btn.clicked.connect(self.launch_game)
@@ -806,7 +816,7 @@ class ModMenuWindow(QMainWindow):
     def _setup_tray(self) -> None:
         self.tray = QSystemTrayIcon(make_tray_icon(), self)
         menu = QMenu()
-        act_show = QAction("Open Mod Menu (Ins / Fn+Del)", self)
+        act_show = QAction("Open Mod Menu (Ins / Ctrl+Shift+M)", self)
         act_show.triggered.connect(self.toggle_overlay)
         act_quit = QAction("Quit Mod Menu", self)
         act_quit.triggered.connect(QApplication.quit)
@@ -815,7 +825,7 @@ class ModMenuWindow(QMainWindow):
         menu.addAction(act_quit)
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(lambda reason: self.toggle_overlay() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
-        self.tray.setToolTip("AoH2 AI Mod Menu — Press Ins (Fn+Del) in game")
+        self.tray.setToolTip("AoH2 AI Mod Menu — Press Ins (Fn+Del) or Ctrl+Shift+M in game")
         self.tray.show()
 
     def _setup_hotkeys(self) -> None:
@@ -824,12 +834,19 @@ class ModMenuWindow(QMainWindow):
 
         self.hotkey = X11HotkeyListener(self)
         self.hotkey.triggered.connect(self.toggle_overlay)
+        self.hotkey.key_captured.connect(self._on_custom_key_captured)
         self.hotkey.start()
 
     def _restore_preferences(self) -> None:
         ins_any = self.settings.value("ins_anywhere", True, type=bool)
         self.global_ins_cb.setChecked(ins_any)
         self.hotkey.only_when_game_or_menu = not ins_any
+
+        custom_kc = self.settings.value("custom_hotkey_code", 0, type=int)
+        custom_name = self.settings.value("custom_hotkey_name", "", type=str)
+        if custom_kc:
+            self.hotkey.custom_keycode = custom_kc
+            self.bind_key_btn.setText(f"Extra Key: {custom_name or custom_kc}")
 
         saved_model = self.settings.value("ai_model", "", type=str)
         if saved_model:
@@ -865,6 +882,34 @@ class ModMenuWindow(QMainWindow):
     def _on_ins_mode_changed(self, checked: bool) -> None:
         self.hotkey.only_when_game_or_menu = not checked
         self.settings.setValue("ins_anywhere", checked)
+
+    def _start_bind_custom_key(self) -> None:
+        if self.hotkey.capturing_next_key:
+            self.hotkey.capturing_next_key = False
+            custom_kc = self.hotkey.custom_keycode
+            custom_name = self.settings.value("custom_hotkey_name", "", type=str)
+            self.bind_key_btn.setText(f"Extra Key: {custom_name or custom_kc}" if custom_kc else "Bind Extra Key")
+            return
+        self.hotkey.capturing_next_key = True
+        self.bind_key_btn.setText("Press Key... (Esc=Clear)")
+
+    def _on_custom_key_captured(self, keycode: int, name: str) -> None:
+        if name == "Escape":
+            self.hotkey.custom_keycode = 0
+            self.settings.setValue("custom_hotkey_code", 0)
+            self.settings.setValue("custom_hotkey_name", "")
+            self.bind_key_btn.setText("Bind Extra Key")
+            self._append_chat("Hotkey", "Cleared extra custom toggle key (Ins / Ctrl+Shift+M remain active).", "#9fb0c9")
+            return
+        self.hotkey.custom_keycode = keycode
+        self.settings.setValue("custom_hotkey_code", keycode)
+        self.settings.setValue("custom_hotkey_name", name)
+        self.bind_key_btn.setText(f"Extra Key: {name}")
+        self._append_chat(
+            "Hotkey",
+            f"Bound extra toggle key: {name} (keycode {keycode}). Ins and Ctrl+Shift+M also remain active.",
+            "#7be09b",
+        )
 
     def _on_auto_options_changed(self) -> None:
         self.settings.setValue("ai_auto_every_turn", self.auto_every_turn_cb.isChecked())
@@ -950,6 +995,8 @@ class ModMenuWindow(QMainWindow):
 
     def show_centered(self) -> None:
         ensure_aoh2_not_fullscreen()
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         screen = QGuiApplication.primaryScreen()
         if screen:
             geo = screen.availableGeometry()
@@ -963,15 +1010,24 @@ class ModMenuWindow(QMainWindow):
         win_id = int(self.winId())
         self.hotkey.menu_win_id = win_id
         activate_window(win_id)
+        QTimer.singleShot(110, lambda: self._reassert_overlay_focus(win_id))
         self.prompt_input.setFocus()
         self.refresh_status()
 
+    def _reassert_overlay_focus(self, win_id: int) -> None:
+        if self.isVisible() and not self.isMinimized():
+            self.raise_()
+            self.activateWindow()
+            activate_window(win_id)
+
     def hide_to_game(self) -> None:
         self.hide()
-        focus_aoh2_window()
+        QTimer.singleShot(50, focus_aoh2_window)
 
     def toggle_overlay(self) -> None:
-        if self.isVisible() and not self.isMinimized():
+        if self.isVisible() and not self.isMinimized() and (
+            self.isActiveWindow() or is_window_active(int(self.winId()))
+        ):
             self.hide_to_game()
         else:
             self.show_centered()

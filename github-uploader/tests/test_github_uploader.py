@@ -40,7 +40,12 @@ from github_uploader.github_api import (
     parse_github_link,
     sanitize_repo_name,
 )
-from github_uploader.recommender import inspect_folder, recommend_repo_setup
+from github_uploader.recommender import (
+    ENV_GUIDE_FILENAME,
+    inspect_folder,
+    is_env_secret_file,
+    recommend_repo_setup,
+)
 
 
 class TestConfigManager(unittest.TestCase):
@@ -568,6 +573,162 @@ class TestGitUploadEngine(unittest.TestCase):
                     cancel_event=cancel_event,
                 )
             self.assertLess(time.monotonic() - t0, 2.0)
+
+    def test_env_exclusion_and_env_setup_guide_direct_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bare = root / "remote.git"
+            subprocess.run(["git", "init", "--bare", str(bare)], check=True, stdout=subprocess.DEVNULL)
+
+            proj = root / "watch-app"
+            proj.mkdir()
+            (proj / "app.py").write_text("print('ok')\n", encoding="utf-8")
+            (proj / ".gitignore").write_text("*.pyc\n", encoding="utf-8")
+            (proj / ".env.example").write_text("# Example config\nAPI_KEY=\n", encoding="utf-8")
+            env_content = (
+                "# Watch App Config\n"
+                "API_KEY=super_secret_value_123\n"
+                'export DB_PASS="my_db_secret"\n'
+                "# OLD_KEY=secret_comment\n"
+            )
+            (proj / ".env").write_text(env_content, encoding="utf-8")
+
+            # Simulate .env accidentally tracked in git before running uploader
+            subprocess.run(["git", "-c", "init.defaultBranch=main", "init"], cwd=proj, check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=proj, check=True)
+            subprocess.run(["git", "config", "user.email", "tester@example.com"], cwd=proj, check=True)
+            subprocess.run(["git", "add", ".env", "app.py"], cwd=proj, check=True)
+            subprocess.run(["git", "commit", "-m", "accidental env"], cwd=proj, check=True, stdout=subprocess.DEVNULL)
+
+            res = execute_upload(
+                UploadRequest(
+                    selected_folders=[proj],
+                    remote_url=str(bare),
+                    repo_name="watch-app",
+                    branch="main",
+                    commit_message="exclude env",
+                    mode="direct",
+                    git_user_name="Tester",
+                    git_user_email="tester@example.com",
+                )
+            )
+            self.assertTrue(res.pushed)
+
+            # Local .env must stay intact on disk
+            self.assertTrue((proj / ".env").is_file())
+            self.assertEqual((proj / ".env").read_text(encoding="utf-8"), env_content)
+
+            # Remote tree must exclude .env, keep .env.example, and include ENV_SETUP.md
+            tree_files = subprocess.check_output(
+                ["git", "--git-dir", str(bare), "ls-tree", "-r", "--name-only", "main"],
+                text=True,
+            ).splitlines()
+            self.assertNotIn(".env", tree_files)
+            self.assertIn(".env.example", tree_files)
+            self.assertIn(ENV_GUIDE_FILENAME, tree_files)
+            self.assertIn(".gitignore", tree_files)
+
+            gitignore_text = (proj / ".gitignore").read_text(encoding="utf-8")
+            self.assertIn(".env", gitignore_text)
+
+            guide = (proj / ENV_GUIDE_FILENAME).read_text(encoding="utf-8")
+            self.assertIn("API_KEY=", guide)
+            self.assertIn("DB_PASS=", guide)
+            self.assertIn(".env.example", guide)
+            self.assertIn("## What to Do", guide)
+            self.assertNotIn("super_secret_value_123", guide)
+            self.assertNotIn("my_db_secret", guide)
+            self.assertNotIn("secret_comment", guide)
+
+    def test_env_exclusion_and_guide_combined_staging_symlinks_and_custom_md(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bare = root / "remote.git"
+            subprocess.run(["git", "init", "--bare", str(bare)], check=True, stdout=subprocess.DEVNULL)
+
+            shared_env = root / "Project.env"
+            shared_env.write_text("FINNHUB_API_KEY=real_finnhub_secret\n", encoding="utf-8")
+
+            app1 = root / "app1"
+            app1.mkdir()
+            (app1 / "main.py").write_text("print(1)\n", encoding="utf-8")
+            (app1 / ".env").symlink_to(shared_env)
+            (app1 / ".env.local").write_text("LOCAL_FLAG=secret_flag\n", encoding="utf-8")
+
+            app2 = root / "app2"
+            app2.mkdir()
+            (app2 / "deploy.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            (app2 / "Project.env").write_text("DEPLOY_TOKEN=ghp_superSecretToken999\n", encoding="utf-8")
+
+            self.assertFalse(is_env_secret_file(".env.example"))
+            self.assertTrue(is_env_secret_file(".env"))
+            self.assertTrue(is_env_secret_file("Project.env"))
+
+            staging_root = root / "staging"
+            res = execute_upload(
+                UploadRequest(
+                    selected_folders=[app1, app2],
+                    remote_url=str(bare),
+                    repo_name="MyApps",
+                    branch="main",
+                    commit_message="staging upload",
+                    apply_gitignore=False,  # .env must still be excluded & ignored!
+                    git_user_name="Tester",
+                    git_user_email="tester@example.com",
+                    staging_root=staging_root,
+                )
+            )
+            self.assertTrue(res.pushed)
+            self.assertTrue(res.used_staging)
+
+            # Staging dir must not contain any excluded env files
+            self.assertFalse((res.workspace_dir / "app1" / ".env").exists())
+            self.assertFalse((res.workspace_dir / "app1" / ".env").is_symlink())
+            self.assertFalse((res.workspace_dir / "app1" / ".env.local").exists())
+            self.assertFalse((res.workspace_dir / "app2" / "Project.env").exists())
+
+            tree_files = subprocess.check_output(
+                ["git", "--git-dir", str(bare), "ls-tree", "-r", "--name-only", "main"],
+                text=True,
+            ).splitlines()
+            self.assertNotIn("app1/.env", tree_files)
+            self.assertNotIn("app1/.env.local", tree_files)
+            self.assertNotIn("app2/Project.env", tree_files)
+            self.assertIn(ENV_GUIDE_FILENAME, tree_files)
+            self.assertIn(".gitignore", tree_files)
+
+            guide = (res.workspace_dir / ENV_GUIDE_FILENAME).read_text(encoding="utf-8")
+            self.assertIn("app1/.env", guide)
+            self.assertIn("app1/.env.local", guide)
+            self.assertIn("app2/Project.env", guide)
+            self.assertIn("FINNHUB_API_KEY=", guide)
+            self.assertIn("LOCAL_FLAG=", guide)
+            self.assertIn("DEPLOY_TOKEN=", guide)
+            self.assertNotIn("real_finnhub_secret", guide)
+            self.assertNotIn("secret_flag", guide)
+            self.assertNotIn("ghp_superSecretToken999", guide)
+
+            # Custom user-authored ENV_SETUP.md must not be overwritten
+            custom_dir = root / "custom"
+            custom_dir.mkdir()
+            (custom_dir / "app.py").write_text("print(1)\n", encoding="utf-8")
+            (custom_dir / ".env").write_text("SECRET=123\n", encoding="utf-8")
+            (custom_dir / ENV_GUIDE_FILENAME).write_text("# Custom Manual Guide\n", encoding="utf-8")
+            bare2 = root / "remote2.git"
+            subprocess.run(["git", "init", "--bare", str(bare2)], check=True, stdout=subprocess.DEVNULL)
+            execute_upload(
+                UploadRequest(
+                    selected_folders=[custom_dir],
+                    remote_url=str(bare2),
+                    mode="direct",
+                    git_user_name="Tester",
+                    git_user_email="tester@example.com",
+                )
+            )
+            self.assertEqual(
+                (custom_dir / ENV_GUIDE_FILENAME).read_text(encoding="utf-8"),
+                "# Custom Manual Guide\n",
+            )
 
 
 class TestGuiOffscreen(unittest.TestCase):

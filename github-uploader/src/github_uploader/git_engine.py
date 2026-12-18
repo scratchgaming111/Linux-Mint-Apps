@@ -15,6 +15,14 @@ from typing import Callable
 
 from .config import default_staging_root, redact_secrets
 from .github_api import parse_github_link
+from .recommender import (
+    ENV_GUIDE_FILENAME,
+    ENV_GUIDE_MARKER,
+    EnvFileEntry,
+    build_env_guide_markdown,
+    collect_env_entries,
+    is_env_secret_file,
+)
 
 LogCallback = Callable[[str], None]
 
@@ -40,6 +48,8 @@ class UploadRequest:
     pull_if_remote_exists: bool = False
     dry_run: bool = False
     staging_root: Path | None = None
+    exclude_env_files: bool = True
+    generate_env_guide: bool = True
 
 
 @dataclass
@@ -177,19 +187,8 @@ class _AskPassContext:
             self._dir.cleanup()
 
 
-def _sync_folders_into_staging(
-    folders: list[Path],
-    staging_dir: Path,
-    *,
-    include_gitignore_ignores: bool,
-    log: LogCallback,
-) -> None:
-    """Mirror selected source folders into staging_dir/<folder.name> without nested .git."""
-    staging_dir.mkdir(parents=True, exist_ok=True)
-    preserved = {".git", "README.md", ".gitignore"}
-    desired_names = {f.name for f in folders}
-
-    # Handle name collisions across different parent directories gracefully
+def _resolve_staging_targets(folders: list[Path]) -> list[tuple[Path, str]]:
+    """Resolve collision-free subfolder names inside the combined staging directory."""
     target_names: list[tuple[Path, str]] = []
     used: set[str] = set()
     for folder in folders:
@@ -198,6 +197,22 @@ def _sync_folders_into_staging(
             name = f"{folder.parent.name}_{folder.name}"
         used.add(name)
         target_names.append((folder, name))
+    return target_names
+
+
+def _sync_folders_into_staging(
+    folders: list[Path],
+    staging_dir: Path,
+    *,
+    include_gitignore_ignores: bool,
+    exclude_env_files: bool = True,
+    log: LogCallback,
+) -> None:
+    """Mirror selected source folders into staging_dir/<folder.name> without nested .git or .env."""
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    preserved = {".git", "README.md", ".gitignore", ENV_GUIDE_FILENAME}
+
+    target_names = _resolve_staging_targets(folders)
     desired_names = {name for _, name in target_names}
 
     for existing in list(staging_dir.iterdir()):
@@ -213,6 +228,16 @@ def _sync_folders_into_staging(
     if include_gitignore_ignores:
         skip_dirs.add("build")
 
+    def _ignore_entries(directory: str, names: list[str]) -> set[str]:
+        ignored: set[str] = set()
+        for name in names:
+            if name in skip_dirs:
+                ignored.add(name)
+            elif exclude_env_files and is_env_secret_file(name):
+                ignored.add(name)
+                log(f"Excluded env file from staging: {Path(directory) / name}")
+        return ignored
+
     for src_folder, target_name in target_names:
         dest_folder = staging_dir / target_name
         if dest_folder.exists():
@@ -222,7 +247,7 @@ def _sync_folders_into_staging(
             src_folder,
             dest_folder,
             symlinks=True,
-            ignore=shutil.ignore_patterns(*skip_dirs),
+            ignore=_ignore_entries,
         )
 
 
@@ -635,6 +660,137 @@ def sync_and_push_branch(
     )
 
 
+def _ensure_env_gitignore_rules(
+    workspace: Path,
+    env_entries: list[EnvFileEntry],
+    log: LogCallback,
+) -> None:
+    """Ensure workspace .gitignore contains patterns ignoring all discovered .env files."""
+    if not env_entries:
+        return
+
+    needed_patterns: list[str] = []
+    for entry in env_entries:
+        name = entry.repo_rel_path.name
+        if name == ".env":
+            for pat in (".env",):
+                if pat not in needed_patterns:
+                    needed_patterns.append(pat)
+        elif name.startswith(".env."):
+            for pat in (".env.*", "!.env.example", "!.env.sample", "!.env.template"):
+                if pat not in needed_patterns:
+                    needed_patterns.append(pat)
+        elif name.endswith(".env"):
+            if "*.env" not in needed_patterns:
+                needed_patterns.append("*.env")
+
+    if not needed_patterns:
+        return
+
+    gitignore_path = workspace / ".gitignore"
+    existing_text = gitignore_path.read_text(encoding="utf-8", errors="ignore") if gitignore_path.exists() else ""
+    existing_rules = {
+        line.strip()
+        for line in existing_text.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    if ".env.*" in existing_rules and any(entry.example_rel_path is not None for entry in env_entries):
+        for pat in ("!.env.example", "!.env.sample", "!.env.template"):
+            if pat not in needed_patterns:
+                needed_patterns.append(pat)
+
+    missing = [pat for pat in needed_patterns if pat not in existing_rules]
+    if not missing:
+        return
+
+    addition = "\n".join(["# Excluded .env files (GitHub Uploader)", *missing]) + "\n"
+    if existing_text:
+        sep = "" if existing_text.endswith("\n") else "\n"
+        new_text = f"{existing_text}{sep}\n{addition}"
+        action = "Updated"
+    else:
+        new_text = addition
+        action = "Created"
+    gitignore_path.write_text(new_text, encoding="utf-8")
+    log(f"{action} {gitignore_path} to ignore .env file(s): {', '.join(missing)}")
+
+
+def _write_env_guide(
+    workspace: Path,
+    env_entries: list[EnvFileEntry],
+    *,
+    repo_title: str,
+    used_staging: bool,
+    log: LogCallback,
+) -> None:
+    """Create or update ENV_SETUP.md documenting excluded .env files without secret values."""
+    guide_path = workspace / ENV_GUIDE_FILENAME
+    if not env_entries:
+        if used_staging and guide_path.is_file():
+            try:
+                if guide_path.read_text(encoding="utf-8", errors="ignore").startswith(ENV_GUIDE_MARKER):
+                    guide_path.unlink()
+            except OSError:
+                pass
+        return
+
+    content = build_env_guide_markdown(env_entries, repo_name=repo_title)
+    if guide_path.exists():
+        try:
+            existing = guide_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            existing = ""
+        if not existing.startswith(ENV_GUIDE_MARKER):
+            log(f"Preserving existing custom {guide_path}")
+            return
+        if existing == content:
+            return
+        guide_path.write_text(content, encoding="utf-8")
+        log(f"Updated {guide_path} for {len(env_entries)} excluded .env file(s)")
+        return
+
+    guide_path.write_text(content, encoding="utf-8")
+    log(f"Created {guide_path} for {len(env_entries)} excluded .env file(s)")
+
+
+def _untrack_env_files_in_index(
+    workspace: Path,
+    env_entries: list[EnvFileEntry],
+    *,
+    env: dict[str, str],
+    token: str,
+    log: LogCallback,
+    cancel_event: threading.Event | None = None,
+) -> None:
+    """Remove any tracked .env files from git index without deleting local files on disk."""
+    if not env_entries:
+        return
+    rel_paths = [entry.repo_rel_path.as_posix() for entry in env_entries]
+    rc_ls, tracked_out = _run_git(
+        ["ls-files", "--", *rel_paths],
+        cwd=workspace,
+        env=env,
+        token=token,
+        log=lambda _m: None,
+        cancel_event=cancel_event,
+        check=False,
+    )
+    if rc_ls != 0 or not tracked_out.strip():
+        return
+    tracked = [line.strip() for line in tracked_out.splitlines() if line.strip()]
+    if not tracked:
+        return
+    _run_git(
+        ["rm", "--cached", "--ignore-unmatch", "--", *tracked],
+        cwd=workspace,
+        env=env,
+        token=token,
+        log=log,
+        cancel_event=cancel_event,
+    )
+    log(f"Excluded tracked .env file(s) from upload (kept locally): {', '.join(tracked)}")
+
+
 def execute_upload(
     request: UploadRequest,
     *,
@@ -659,12 +815,29 @@ def execute_upload(
     branch = request.branch.strip() or "main"
     commit_msg = request.commit_message.strip() or "first commit"
     commands_run: list[str] = []
+    resolved_folders = [p.expanduser().resolve() for p in request.selected_folders]
+
+    env_entries: list[EnvFileEntry] = []
+    if request.exclude_env_files:
+        if use_staging:
+            targets = _resolve_staging_targets(resolved_folders)
+            env_entries = collect_env_entries(
+                [f for f, _ in targets],
+                target_names=[name for _, name in targets],
+            )
+        else:
+            env_entries = collect_env_entries(resolved_folders)
 
     emit(f"Preparing upload ({'Combined Staging' if use_staging else 'Direct In-Place'}) in {workspace}")
     if request.dry_run:
         preview = build_preview_commands(request)
         for cmd in preview:
             emit(f"[DRY RUN] {cmd}")
+        if request.exclude_env_files and env_entries:
+            names = ", ".join(e.repo_rel_path.as_posix() for e in env_entries)
+            emit(f"[DRY RUN] Will exclude/ignore .env file(s): {names}")
+            if request.generate_env_guide:
+                emit(f"[DRY RUN] Will generate {workspace / ENV_GUIDE_FILENAME}")
         return UploadResult(
             success=True,
             workspace_dir=workspace,
@@ -677,9 +850,10 @@ def execute_upload(
 
     if use_staging:
         _sync_folders_into_staging(
-            [p.expanduser().resolve() for p in request.selected_folders],
+            resolved_folders,
             workspace,
             include_gitignore_ignores=request.apply_gitignore,
+            exclude_env_files=request.exclude_env_files,
             log=emit,
         )
 
@@ -697,6 +871,17 @@ def execute_upload(
         gitignore_path.write_text(request.gitignore_content, encoding="utf-8")
         emit(f"Created {gitignore_path}")
 
+    if request.exclude_env_files:
+        _ensure_env_gitignore_rules(workspace, env_entries, emit)
+        if request.generate_env_guide:
+            _write_env_guide(
+                workspace,
+                env_entries,
+                repo_title=repo_title,
+                used_staging=use_staging,
+                log=emit,
+            )
+
     with _AskPassContext(request.github_username, request.token) as env:
         if not (workspace / ".git").exists():
             _run_git(
@@ -711,9 +896,29 @@ def execute_upload(
 
         active_email = _ensure_git_identity(workspace, request, env, emit)
 
+        if request.exclude_env_files:
+            _untrack_env_files_in_index(
+                workspace,
+                env_entries,
+                env=env,
+                token=request.token,
+                log=emit,
+                cancel_event=cancel_event,
+            )
+
         # Stage all files while ensuring nested .git dirs don't sneak in as gitlinks
         _run_git(["add", "-A"], cwd=workspace, env=env, token=request.token, log=emit, cancel_event=cancel_event)
         commands_run.append("git add -A")
+
+        if request.exclude_env_files:
+            _untrack_env_files_in_index(
+                workspace,
+                env_entries,
+                env=env,
+                token=request.token,
+                log=emit,
+                cancel_event=cancel_event,
+            )
 
         # Check if anything is staged or if repo has no commits yet
         rc_diff, _ = _run_git(

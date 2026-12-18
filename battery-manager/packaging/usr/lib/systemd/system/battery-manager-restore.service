@@ -1,0 +1,12 @@
+[Unit]
+Description=Restore Battery Health Manager hardware charge threshold
+After=sysinit.target local-fs.target systemd-modules-load.service systemd-udev-trigger.service
+ConditionPathExists=/etc/battery-manager/threshold.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/battery-manager/battery-manager-helper restore --wait 20
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -14,6 +14,7 @@ Native Linux Mint / Debian desktop and CLI application for uploading local proje
   - OAuth Device Flow browser login.
   - System Git / SSH credentials mode.
 - **Standard Git Setup & Security**: Runs `README.md` initialization, `git init`, `git add`, `git commit`, `git branch -M main`, `git remote add origin`, and `git push -u origin main` using ephemeral `GIT_ASKPASS` so tokens are never written into `.git/config`.
+- **Automatic `.env` Exclusion & Setup Guide**: Automatically excludes and ignores `.env` / `.env.*` / `*.env` files during upload (while preserving `.env.example` and keeping local `.env` files intact on disk) and generates `ENV_SETUP.md` explaining what to do and which variables to configure (without ever exposing secret values).
 
 ## Build `.deb` Package
 

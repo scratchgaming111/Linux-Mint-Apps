@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+case "${1:-}" in
+    post)
+        if [ -f /etc/battery-manager/threshold.conf ]; then
+            /usr/lib/battery-manager/battery-manager-helper restore --wait 5 || true
+        fi
+        ;;
+esac

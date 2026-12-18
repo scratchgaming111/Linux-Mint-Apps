@@ -97,6 +97,8 @@ def _run_cli(args: argparse.Namespace) -> int:
         github_username=cfg.github_username,
         token=token,
         dry_run=args.dry_run,
+        exclude_env_files=cfg.exclude_env_files,
+        generate_env_guide=cfg.exclude_env_files,
     )
     if args.dry_run:
         for cmd in build_preview_commands(req):

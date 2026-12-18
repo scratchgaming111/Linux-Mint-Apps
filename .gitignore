@@ -27,3 +27,9 @@ build/
 *.changes
 dist/
 *.deb
+
+# Excluded .env files (GitHub Uploader)
+*.env
+!.env.example
+!.env.sample
+!.env.template

@@ -7,11 +7,197 @@ import os
 from pathlib import Path
 import re
 
+from .config import redact_secrets
 from .github_api import sanitize_repo_name
 
 LARGE_FILE_BYTES = 50 * 1024 * 1024
 SENSITIVE_FILENAMES = {".env", ".env.local", "credentials.json", "secrets.json", "id_rsa", "id_ed25519"}
+SAFE_ENV_TEMPLATE_FILENAMES = {".env.example", ".env.sample", ".env.template", ".env.dist"}
+ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")
+ENV_GUIDE_FILENAME = "ENV_SETUP.md"
+ENV_GUIDE_MARKER = "<!-- generated-by: github-uploader -->"
 IGNORED_SCAN_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", "build", ".pytest_cache"}
+
+_ENV_ASSIGN_RE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=.*$")
+_ENV_COMMENT_ASSIGN_RE = re.compile(r"^#\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=.*$")
+
+
+@dataclass
+class EnvFileEntry:
+    """Metadata and sanitized template extracted from an excluded .env file."""
+
+    source_path: Path
+    repo_rel_path: Path
+    variables: list[str] = field(default_factory=list)
+    template_lines: list[str] = field(default_factory=list)
+    example_rel_path: Path | None = None
+    is_symlink: bool = False
+
+
+def is_env_secret_file(filename: str) -> bool:
+    """Return True if filename is a local .env secret/config file that must be excluded."""
+    lower = filename.lower()
+    if lower in SAFE_ENV_TEMPLATE_FILENAMES:
+        return False
+    if lower == ".env":
+        return True
+    if lower.startswith(".env."):
+        return not lower.endswith(ENV_TEMPLATE_SUFFIXES)
+    if lower.endswith(".env"):
+        return not any(lower.endswith(f"{sfx}.env") for sfx in ENV_TEMPLATE_SUFFIXES)
+    return False
+
+
+def parse_env_template(env_path: Path) -> tuple[list[str], list[str]]:
+    """Extract variable names and safe comment/template lines from a .env file without values."""
+    try:
+        raw_lines = env_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return [], []
+
+    variables: list[str] = []
+    seen_vars: set[str] = set()
+    template_lines: list[str] = []
+
+    for raw in raw_lines:
+        stripped = raw.strip()
+        if not stripped:
+            if template_lines and template_lines[-1] != "":
+                template_lines.append("")
+            continue
+        if stripped.startswith("#"):
+            comment_assign = _ENV_COMMENT_ASSIGN_RE.match(stripped)
+            if comment_assign:
+                template_lines.append(f"# {comment_assign.group(1)}=")
+            else:
+                template_lines.append(redact_secrets(stripped))
+            continue
+        assign = _ENV_ASSIGN_RE.match(stripped)
+        if assign:
+            key = assign.group(1)
+            if key not in seen_vars:
+                seen_vars.add(key)
+                variables.append(key)
+            template_lines.append(f"{key}=")
+
+    while template_lines and template_lines[-1] == "":
+        template_lines.pop()
+    return variables, template_lines
+
+
+def collect_env_entries(
+    folders: list[Path],
+    *,
+    target_names: list[str] | None = None,
+) -> list[EnvFileEntry]:
+    """Discover excluded .env files under folders and extract sanitized variable templates."""
+    entries: list[EnvFileEntry] = []
+    if target_names is not None and len(target_names) != len(folders):
+        raise ValueError("target_names length must match folders length")
+
+    def _ignore_walk_error(_err: OSError) -> None:
+        return None
+
+    for idx, folder in enumerate(folders):
+        resolved = folder.expanduser().resolve()
+        if not resolved.is_dir():
+            continue
+        prefix = Path(target_names[idx]) if target_names is not None else None
+
+        for root, dirs, files in os.walk(
+            resolved,
+            topdown=True,
+            followlinks=False,
+            onerror=_ignore_walk_error,
+        ):
+            dirs[:] = sorted(d for d in dirs if d not in IGNORED_SCAN_DIRS)
+            root_path = Path(root)
+            for fname in sorted(files):
+                if not is_env_secret_file(fname):
+                    continue
+                item = root_path / fname
+                if not (item.is_file() or item.is_symlink()):
+                    continue
+
+                rel = item.relative_to(resolved)
+                repo_rel = (prefix / rel) if prefix is not None else rel
+
+                example_rel: Path | None = None
+                for candidate in (".env.example", ".env.sample", ".env.template", ".env.dist"):
+                    candidate_path = root_path / candidate
+                    if candidate_path.is_file():
+                        ex_rel = candidate_path.relative_to(resolved)
+                        example_rel = (prefix / ex_rel) if prefix is not None else ex_rel
+                        break
+
+                variables, template_lines = parse_env_template(item)
+                if not variables and example_rel is not None:
+                    ex_vars, ex_lines = parse_env_template(root_path / example_rel.name)
+                    if ex_vars:
+                        variables = ex_vars
+                        template_lines = ex_lines
+
+                entries.append(
+                    EnvFileEntry(
+                        source_path=item,
+                        repo_rel_path=repo_rel,
+                        variables=variables,
+                        template_lines=template_lines,
+                        example_rel_path=example_rel,
+                        is_symlink=item.is_symlink(),
+                    )
+                )
+
+    entries.sort(key=lambda e: e.repo_rel_path.as_posix().lower())
+    return entries
+
+
+def build_env_guide_markdown(entries: list[EnvFileEntry], *, repo_name: str = "") -> str:
+    """Build ENV_SETUP.md explaining excluded .env files and how to recreate them locally."""
+    title = f"# Environment Setup (`.env`) — {repo_name}" if repo_name.strip() else "# Environment Setup (`.env`)"
+    lines = [
+        ENV_GUIDE_MARKER,
+        title,
+        "",
+        "Local `.env` file(s) were automatically excluded and ignored during upload so API keys, credentials, and local settings are never committed or pushed to GitHub.",
+        "",
+        "## What to Do",
+        "",
+        "1. **Create the `.env` file(s)** at the path(s) listed below in your local copy of this repository.",
+        "   - If an example file (such as `.env.example`) exists in the same folder, copy it first (for example: `cp .env.example .env`).",
+        "   - Otherwise, create a new `.env` file using the template block below.",
+        "2. **Fill in your own values / API keys** for the variables your setup requires.",
+        "3. **Keep `.env` untracked**: `.gitignore` is configured to ignore `.env` files so local secrets stay out of git commits.",
+        "",
+        "## Excluded Environment Files",
+        "",
+    ]
+
+    for entry in entries:
+        rel_posix = entry.repo_rel_path.as_posix()
+        lines.append(f"### `{rel_posix}`")
+        lines.append("")
+        lines.append(f"- **Create at:** `{rel_posix}`")
+        if entry.example_rel_path is not None:
+            ex_posix = entry.example_rel_path.as_posix()
+            lines.append(f"- **Example template:** `{ex_posix}` (`cp {ex_posix} {rel_posix}`)")
+        if entry.is_symlink:
+            lines.append("- **Note:** Locally configured as a symlink; create a regular file or symlink at this path.")
+        if entry.variables:
+            vars_inline = ", ".join(f"`{v}`" for v in entry.variables)
+            lines.append(f"- **Variables ({len(entry.variables)}):** {vars_inline}")
+        else:
+            lines.append("- **Variables:** No `KEY=VALUE` entries detected (file may be empty or unreadable).")
+        lines.append("")
+        if entry.template_lines:
+            lines.append("Template (values omitted for security):")
+            lines.append("")
+            lines.append("```env")
+            lines.extend(entry.template_lines)
+            lines.append("```")
+            lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n"
 
 
 @dataclass
@@ -164,8 +350,11 @@ def inspect_folder(path: Path, *, scan_children: bool = True) -> FolderSummary:
 
         for fname in files:
             item = root_path / fname
+            is_env = is_env_secret_file(fname)
             try:
                 if not item.is_file():
+                    if is_env and item.is_symlink() and item not in summary.sensitive_files:
+                        summary.sensitive_files.append(item)
                     continue
                 size = item.stat().st_size
             except OSError:
@@ -176,7 +365,7 @@ def inspect_folder(path: Path, *, scan_children: bool = True) -> FolderSummary:
                 summary.has_deb_files = True
             if size >= LARGE_FILE_BYTES:
                 summary.large_files.append((item, size))
-            if fname in SENSITIVE_FILENAMES:
+            if fname in SENSITIVE_FILENAMES or is_env:
                 summary.sensitive_files.append(item)
 
     return summary
@@ -212,6 +401,10 @@ def build_gitignore(preset: str, *, include_deb_files: bool = False) -> str:
         "# Secrets & Local Env",
         ".env",
         ".env.*",
+        "!.env.example",
+        "!.env.sample",
+        "!.env.template",
+        "*.env",
         "*.key",
         "*.pem",
     ]
@@ -267,6 +460,8 @@ def build_readme(
     repo_name: str,
     description: str,
     summaries: list[FolderSummary],
+    *,
+    has_env_files: bool = False,
 ) -> str:
     """Generate a clean README.md matching the user's setup style plus project index."""
     lines = [f"# {repo_name}", ""]
@@ -288,6 +483,14 @@ def build_readme(
         lines.append("")
     elif len(items) == 1 and items[0].languages:
         lines.extend([f"**Stack:** {', '.join(items[0].languages)}", ""])
+
+    if has_env_files:
+        lines.extend([
+            "## Environment Setup",
+            "",
+            f"Local `.env` files are excluded from this repository. See [{ENV_GUIDE_FILENAME}]({ENV_GUIDE_FILENAME}) for required environment variables and setup instructions.",
+            "",
+        ])
 
     return "\n".join(lines).rstrip() + "\n"
 
@@ -366,11 +569,19 @@ def recommend_repo_setup(
         preset = "python-debian"
     rationale.append(f"Selected '{preset}' .gitignore preset based on detected stack ({', '.join(sorted(all_langs)) or 'General'}).")
 
+    env_sensitive = [p for p in all_sensitive if is_env_secret_file(p.name)]
+    other_sensitive = [p for p in all_sensitive if not is_env_secret_file(p.name)]
     private = bool(all_sensitive)
     warnings: list[str] = []
-    if all_sensitive:
-        names = ", ".join(p.name for p in all_sensitive[:4])
+    if env_sensitive:
+        names = ", ".join(p.name for p in env_sensitive[:4])
+        warnings.append(
+            f"Env file(s) detected ({names}); uploader will exclude/ignore them and generate {ENV_GUIDE_FILENAME}."
+        )
+    if other_sensitive:
+        names = ", ".join(p.name for p in other_sensitive[:4])
         warnings.append(f"Sensitive file(s) detected ({names}). Recommended Private repo and .gitignore protection.")
+    if all_sensitive:
         rationale.append("Recommended Private visibility because sensitive/env files were found.")
     else:
         rationale.append("Recommended Public visibility (no secret/env files detected).")
@@ -397,7 +608,12 @@ def recommend_repo_setup(
     if not topics:
         topics.append("linux")
 
-    readme_content = build_readme(repo_name, description, summaries)
+    readme_content = build_readme(
+        repo_name,
+        description,
+        summaries,
+        has_env_files=bool(env_sensitive),
+    )
     gitignore_content = build_gitignore(preset, include_deb_files=include_deb_files)
 
     return RepoRecommendation(

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Battery Health Manager
+GenericName=Battery Health & Charge Limit Manager
+Comment=Starts Battery Health Manager in the system tray on login
+Exec=/usr/bin/battery-manager --tray
+Icon=battery-manager
+Terminal=false
+Categories=System;Utility;
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=3
+X-MATE-Autostart-Delay=3
+StartupNotify=false

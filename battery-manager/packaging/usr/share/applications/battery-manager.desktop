@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Battery Health Manager
+GenericName=Battery Health & Charge Limit Manager
+Comment=Monitor battery wear, configure charge thresholds, and track power telemetry
+Exec=/usr/bin/battery-manager
+Icon=battery-manager
+Terminal=false
+Categories=System;Utility;Monitor;
+Keywords=battery;health;power;threshold;charge;wear;
+StartupNotify=true

@@ -377,7 +377,7 @@ def _write_patched_zip(zin: zipfile.ZipFile, zout: zipfile.ZipFile, loader_bytes
 
 
 def _patch_standalone_jar(jar_path: Path, orig_path: Path, loader_bytes: bytes) -> None:
-    if not orig_path.exists():
+    if not orig_path.exists() or not _has_bridge_loader(jar_path):
         shutil.copy2(jar_path, orig_path)
         print(f"Backed up original JAR -> {orig_path}")
 
@@ -390,7 +390,7 @@ def _patch_standalone_jar(jar_path: Path, orig_path: Path, loader_bytes: bytes) 
 
 def _patch_launch4j_exe(exe_path: Path, orig_path: Path, loader_bytes: bytes) -> bool:
     """Patch the Launch4j-embedded JAR inside AoC2.exe (used by Steam Proton on Linux)."""
-    if not orig_path.exists():
+    if not orig_path.exists() or not _has_bridge_loader(exe_path):
         raw_cur = exe_path.read_bytes()
         if _find_embedded_jar_offset(raw_cur) is None:
             return False

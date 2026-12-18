@@ -334,20 +334,31 @@ class MainWindow(QMainWindow):
         branch_commit_row.addWidget(self.commit_msg_edit, 2)
         setup_layout.addLayout(branch_commit_row)
 
-        opts_row = QHBoxLayout()
+        opts_row1 = QHBoxLayout()
         self.chk_readme = QCheckBox("Create README.md if missing")
         self.chk_readme.setChecked(self.cfg.auto_create_readme)
         self.chk_readme.toggled.connect(self._update_command_preview)
         self.chk_gitignore = QCheckBox("Apply .gitignore")
         self.chk_gitignore.setChecked(self.cfg.auto_apply_gitignore)
+        self.chk_exclude_env = QCheckBox("Exclude .env & create ENV_SETUP.md")
+        self.chk_exclude_env.setChecked(self.cfg.exclude_env_files)
+        self.chk_exclude_env.setToolTip(
+            "Ignore .env files during upload (without deleting local files) and generate ENV_SETUP.md with setup instructions."
+        )
+        opts_row1.addWidget(self.chk_readme)
+        opts_row1.addWidget(self.chk_gitignore)
+        opts_row1.addWidget(self.chk_exclude_env)
+        opts_row1.addStretch(1)
+        setup_layout.addLayout(opts_row1)
+
+        opts_row2 = QHBoxLayout()
         self.chk_include_deb = QCheckBox("Include .deb packages")
         self.chk_include_deb.setChecked(self.cfg.include_deb_files)
         self.chk_pull_rebase = QCheckBox("Pull --rebase if remote exists")
-        opts_row.addWidget(self.chk_readme)
-        opts_row.addWidget(self.chk_gitignore)
-        opts_row.addWidget(self.chk_include_deb)
-        opts_row.addWidget(self.chk_pull_rebase)
-        setup_layout.addLayout(opts_row)
+        opts_row2.addWidget(self.chk_include_deb)
+        opts_row2.addWidget(self.chk_pull_rebase)
+        opts_row2.addStretch(1)
+        setup_layout.addLayout(opts_row2)
 
         cmd_header = QHBoxLayout()
         cmd_header.addWidget(QLabel("<b>Equivalent Git Commands:</b>"))
@@ -900,6 +911,8 @@ class MainWindow(QMainWindow):
             mode=str(self.upload_mode_combo.currentData() or "auto"),
             create_readme=self.chk_readme.isChecked(),
             apply_gitignore=self.chk_gitignore.isChecked(),
+            exclude_env_files=self.chk_exclude_env.isChecked(),
+            generate_env_guide=self.chk_exclude_env.isChecked(),
         )
         cmds = build_preview_commands(req)
         self.cmd_preview_edit.setPlainText("\n".join(cmds))
@@ -1158,12 +1171,15 @@ class MainWindow(QMainWindow):
             token=token,
             pull_if_remote_exists=self.chk_pull_rebase.isChecked(),
             dry_run=dry_run,
+            exclude_env_files=self.chk_exclude_env.isChecked(),
+            generate_env_guide=self.chk_exclude_env.isChecked(),
         )
 
         self.cfg.selected_repo_url = target_url
         self.cfg.include_deb_files = self.chk_include_deb.isChecked()
         self.cfg.auto_create_readme = self.chk_readme.isChecked()
         self.cfg.auto_apply_gitignore = self.chk_gitignore.isChecked()
+        self.cfg.exclude_env_files = self.chk_exclude_env.isChecked()
         self.cfg_mgr.save()
 
         self._cancel_event = threading.Event()
