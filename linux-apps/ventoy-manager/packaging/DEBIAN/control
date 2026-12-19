@@ -1,0 +1,18 @@
+Package: ventoy-manager
+Version: 1.0.0
+Section: utils
+Priority: optional
+Architecture: amd64
+Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, util-linux, udisks2, parted, dosfstools, rsync, wimtools, pkexec | policykit-1, xdg-utils, bash, xz-utils
+Maintainer: linux <linux@localhost>
+Description: Multiboot Ventoy & Windows-only bootable USB creator with threshold guard
+ Ventoy Manager detects external USB flash drives and offers two modes:
+  1) Multiboot (Ventoy 1.1.19): drag-and-drop Windows or Linux ISOs (with
+     auto-detection and optional /Windows & /Linux folders) onto one USB.
+  2) Windows-Only USB: create a standalone Windows 10/11 installer USB drive
+     (FAT32 GPT/MBR for UEFI & Secure Boot, auto-splitting install.wim > 4 GB
+     via wimlib-imagex).
+ Includes a Settings tab with 5 common storage threshold circles (16 GB,
+ 32 GB, 64 GB recommended, 128 GB, 256 GB) plus manual custom GB input
+ (e.g. 60 GB). Oversized drives are ignored by default so large storage
+ drives cannot be modified by mistake.

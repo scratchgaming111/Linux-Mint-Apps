@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)" stroke="#334155" stroke-width="2"/>
+  <rect x="30" y="30" width="68" height="68" rx="14" fill="none" stroke="url(#accent)" stroke-width="6"/>
+  <rect x="46" y="46" width="36" height="36" rx="7" fill="url(#accent)" opacity="0.9"/>
+  <g stroke="#38bdf8" stroke-width="5" stroke-linecap="round">
+    <line x1="46" y1="18" x2="46" y2="30"/>
+    <line x1="64" y1="18" x2="64" y2="30"/>
+    <line x1="82" y1="18" x2="82" y2="30"/>
+    <line x1="46" y1="98" x2="46" y2="110"/>
+    <line x1="64" y1="98" x2="64" y2="110"/>
+    <line x1="82" y1="98" x2="82" y2="110"/>
+    <line x1="18" y1="46" x2="30" y2="46"/>
+    <line x1="18" y1="64" x2="30" y2="64"/>
+    <line x1="18" y1="82" x2="30" y2="82"/>
+    <line x1="98" y1="46" x2="110" y2="46"/>
+    <line x1="98" y1="64" x2="110" y2="64"/>
+    <line x1="98" y1="82" x2="110" y2="82"/>
+  </g>
+  <circle cx="96" cy="96" r="18" fill="#10b981" stroke="#0f172a" stroke-width="4"/>
+  <path d="M88 96 l6 6 l11 -12" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

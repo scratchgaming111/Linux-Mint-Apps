@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ISO_PATH=""
+DEVICE=""
+PART_STYLE="GPT"
+LABEL="WININSTALL"
+MAX_BYTES=""
+FAT32_MAX_BYTES=4294967295
+SPLIT_SIZE_MB=3800
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --iso)
+            ISO_PATH="${2:-}"
+            shift 2
+            ;;
+        --device)
+            DEVICE="${2:-}"
+            shift 2
+            ;;
+        --style)
+            PART_STYLE="${2:-GPT}"
+            shift 2
+            ;;
+        --label)
+            LABEL="${2:-WININSTALL}"
+            shift 2
+            ;;
+        --max-bytes)
+            MAX_BYTES="${2:-}"
+            shift 2
+            ;;
+        *)
+            echo "Unknown argument: $1" >&2
+            exit 2
+            ;;
+    esac
+done
+
+PART_STYLE="$(echo "$PART_STYLE" | tr '[:lower:]' '[:upper:]')"
+if [[ "$PART_STYLE" != "GPT" && "$PART_STYLE" != "MBR" ]]; then
+    echo "Error: --style must be GPT or MBR." >&2
+    exit 2
+fi
+
+if [[ -z "$ISO_PATH" || ! -f "$ISO_PATH" ]]; then
+    echo "Error: valid --iso file is required." >&2
+    exit 2
+fi
+
+if [[ -z "$DEVICE" || ! -b "$DEVICE" ]]; then
+    echo "Error: valid --device block device is required." >&2
+    exit 2
+fi
+
+# Sanitize FAT32 volume label (max 11 uppercase ASCII chars)
+CLEAN_LABEL="$(printf '%s' "$LABEL" | tr '[:lower:]' '[:upper:]' | tr -cd 'A-Z0-9_-' | cut -c1-11)"
+if [[ -z "$CLEAN_LABEL" ]]; then
+    CLEAN_LABEL="WININSTALL"
+fi
+
+# Safety guard 1: whole disk only, never a partition
+DEV_BASE="$(basename "$DEVICE")"
+if [[ -e "/sys/class/block/${DEV_BASE}/start" ]]; then
+    echo "Error: $DEVICE is a partition; whole disk required." >&2
+    exit 2
+fi
+
+# Safety guard 2: refuse disks containing system mountpoints
+if lsblk -no MOUNTPOINT "$DEVICE" | grep -Eq '^/(boot(/efi)?|home|usr|var|etc|opt)?$'; then
+    echo "Error: refusing to modify disk containing system mountpoints: $DEVICE" >&2
+    exit 3
+fi
+
+# Safety guard 3: defense-in-depth USB storage threshold check
+if [[ -n "$MAX_BYTES" ]]; then
+    if ! [[ "$MAX_BYTES" =~ ^[0-9]+$ ]]; then
+        echo "Error: invalid --max-bytes value: $MAX_BYTES" >&2
+        exit 2
+    fi
+    DEV_BYTES="$(lsblk -bdno SIZE "$DEVICE" | head -n 1 | tr -d '[:space:]')"
+    if [[ -n "$DEV_BYTES" && "$DEV_BYTES" -gt "$MAX_BYTES" ]]; then
+        echo "Error: $DEVICE size (${DEV_BYTES} bytes) exceeds threshold (${MAX_BYTES} bytes); refusing to modify." >&2
+        exit 4
+    fi
+fi
+
+for tool in parted mkfs.vfat mount umount rsync lsblk wipefs; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "Error: required tool not found: $tool" >&2
+        exit 5
+    fi
+done
+
+WORKDIR="$(mktemp -d /tmp/ventoy-manager-winusb.XXXXXX)"
+ISO_MNT="$WORKDIR/iso"
+USB_MNT="$WORKDIR/usb"
+mkdir -p "$ISO_MNT" "$USB_MNT"
+
+cleanup() {
+    set +e
+    sync
+    if mountpoint -q "$USB_MNT"; then
+        umount "$USB_MNT" 2>/dev/null || true
+    fi
+    if mountpoint -q "$ISO_MNT"; then
+        umount "$ISO_MNT" 2>/dev/null || true
+    fi
+    rm -rf "$WORKDIR"
+}
+trap cleanup EXIT
+
+echo "[STEP] Mounting Windows ISO read-only..."
+mount -o loop,ro "$ISO_PATH" "$ISO_MNT"
+
+# Check for oversized install.wim (> 4 GiB - 1) before wiping target USB
+WIM_SRC=""
+for candidate in "$ISO_MNT/sources/install.wim" "$ISO_MNT/SOURCES/INSTALL.WIM" "$ISO_MNT/sources/install.WIM"; do
+    if [[ -f "$candidate" ]]; then
+        WIM_SRC="$candidate"
+        break
+    fi
+done
+
+SPLIT_WIM=0
+if [[ -n "$WIM_SRC" ]]; then
+    WIM_BYTES="$(stat -c%s "$WIM_SRC")"
+    echo "Found install.wim (${WIM_BYTES} bytes)."
+    if [[ "$WIM_BYTES" -gt "$FAT32_MAX_BYTES" ]]; then
+        if ! command -v wimlib-imagex >/dev/null 2>&1; then
+            echo "Error: sources/install.wim is larger than 4 GB and 'wimlib-imagex' (package: wimtools) is not installed." >&2
+            echo "Install it with: sudo apt install wimtools" >&2
+            exit 6
+        fi
+        SPLIT_WIM=1
+        echo "install.wim exceeds FAT32 4 GB limit; will auto-split into install.swm (${SPLIT_SIZE_MB} MB chunks)."
+    fi
+fi
+
+# Verify USB is large enough for the ISO (+ small overhead)
+ISO_USED_BYTES="$(du -sb "$ISO_MNT" | cut -f1)"
+DEV_SIZE_BYTES="$(lsblk -bdno SIZE "$DEVICE" | head -n 1 | tr -d '[:space:]')"
+NEEDED_BYTES=$((ISO_USED_BYTES + 134217728)) # +128 MiB slack
+if [[ -n "$DEV_SIZE_BYTES" && "$DEV_SIZE_BYTES" -lt "$NEEDED_BYTES" ]]; then
+    echo "Error: USB drive (${DEV_SIZE_BYTES} bytes) is too small for this Windows ISO (${ISO_USED_BYTES} bytes + overhead)." >&2
+    exit 7
+fi
+
+echo "[STEP] Unmounting existing partitions on $DEVICE..."
+for part in $(lsblk -lnpo PATH "$DEVICE" | tail -n +2); do
+    if grep -q "^${part} " /proc/mounts; then
+        umount "$part" || true
+    fi
+done
+sync
+
+echo "[STEP] Partitioning $DEVICE ($PART_STYLE, FAT32 label '$CLEAN_LABEL')..."
+wipefs -a "$DEVICE" >/dev/null 2>&1 || true
+
+if [[ "$PART_STYLE" == "GPT" ]]; then
+    parted -s "$DEVICE" mklabel gpt
+    parted -s "$DEVICE" mkpart primary fat32 1MiB 100%
+    parted -s "$DEVICE" set 1 esp on
+else
+    parted -s "$DEVICE" mklabel msdos
+    parted -s "$DEVICE" mkpart primary fat32 1MiB 100%
+    parted -s "$DEVICE" set 1 boot on
+fi
+
+partprobe "$DEVICE" 2>/dev/null || true
+udevadm settle 2>/dev/null || sleep 2
+
+if [[ "$DEVICE" =~ [0-9]$ ]]; then
+    PART_PATH="${DEVICE}p1"
+else
+    PART_PATH="${DEVICE}1"
+fi
+
+# Wait briefly for partition node to appear
+for _ in $(seq 1 20); do
+    [[ -b "$PART_PATH" ]] && break
+    sleep 0.25
+done
+if [[ ! -b "$PART_PATH" ]]; then
+    echo "Error: partition node $PART_PATH did not appear." >&2
+    exit 8
+fi
+
+echo "[STEP] Formatting $PART_PATH as FAT32..."
+mkfs.vfat -F 32 -n "$CLEAN_LABEL" "$PART_PATH"
+
+echo "[STEP] Mounting $PART_PATH..."
+mount "$PART_PATH" "$USB_MNT"
+
+echo "[STEP] Copying Windows installation files (this may take a few minutes)..."
+if [[ "$SPLIT_WIM" -eq 1 ]]; then
+    WIM_REL="${WIM_SRC#"$ISO_MNT"/}"
+    rsync -rltD --no-perms --no-owner --no-group --info=progress2 \
+        --exclude="/$WIM_REL" \
+        "$ISO_MNT/" "$USB_MNT/"
+    echo "[STEP] Splitting install.wim into FAT32-compatible install.swm chunks..."
+    WIM_DST_DIR="$(dirname "$USB_MNT/$WIM_REL")"
+    mkdir -p "$WIM_DST_DIR"
+    wimlib-imagex split "$WIM_SRC" "$WIM_DST_DIR/install.swm" "$SPLIT_SIZE_MB"
+else
+    rsync -rltD --no-perms --no-owner --no-group --info=progress2 \
+        "$ISO_MNT/" "$USB_MNT/"
+fi
+
+# Optional Legacy BIOS chainloader for MBR mode when /bootmgr and GRUB i386-pc exist
+if [[ "$PART_STYLE" == "MBR" ]]; then
+    BOOTMGR_FOUND=""
+    for bm in "$USB_MNT/bootmgr" "$USB_MNT/BOOTMGR"; do
+        if [[ -f "$bm" ]]; then
+            BOOTMGR_FOUND="$(basename "$bm")"
+            break
+        fi
+    done
+    if [[ -n "$BOOTMGR_FOUND" && -d /usr/lib/grub/i386-pc && -x "$(command -v grub-install 2>/dev/null || true)" ]]; then
+        echo "[STEP] Installing Legacy BIOS bootloader (GRUB -> /$BOOTMGR_FOUND)..."
+        grub-install --target=i386-pc --boot-directory="$USB_MNT/boot" --recheck "$DEVICE" >/dev/null 2>&1 || true
+        mkdir -p "$USB_MNT/boot/grub"
+        cat > "$USB_MNT/boot/grub/grub.cfg" <<EOF
+set timeout=0
+set default=0
+menuentry "Windows Setup" {
+    search --no-floppy --set=root --file /$BOOTMGR_FOUND
+    ntldr /$BOOTMGR_FOUND
+}
+EOF
+    fi
+fi
+
+echo "[STEP] Syncing filesystem buffers to USB drive..."
+sync
+echo "[DONE] Standalone Windows bootable USB created successfully on $DEVICE ($PART_STYLE / FAT32)."

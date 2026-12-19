@@ -1,0 +1,43 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Pure dark circle background -->
+    <path
+        android:fillColor="#111318"
+        android:pathData="M54,54m-50,0a50,50 0,1 1,100 0a50,50 0,1 1,-100 0" />
+    <!-- 4-color Google-style G ring -->
+    <!-- Red top arc -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M78,32 A32,32 0,0 0,24 44"
+        android:strokeColor="#EA4335"
+        android:strokeLineCap="butt"
+        android:strokeWidth="12" />
+    <!-- Yellow left arc -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M24,44 A32,32 0,0 0,28 73"
+        android:strokeColor="#FBBC05"
+        android:strokeLineCap="butt"
+        android:strokeWidth="12" />
+    <!-- Green bottom arc -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M28,73 A32,32 0,0 0,78 73"
+        android:strokeColor="#34A853"
+        android:strokeLineCap="butt"
+        android:strokeWidth="12" />
+    <!-- Blue right arc -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M78,73 A32,32 0,0 0,86 54"
+        android:strokeColor="#4285F4"
+        android:strokeLineCap="butt"
+        android:strokeWidth="12" />
+    <!-- Blue crossbar -->
+    <path
+        android:fillColor="#4285F4"
+        android:pathData="M54,48 L91,48 L91,60 L54,60 Z" />
+</vector>

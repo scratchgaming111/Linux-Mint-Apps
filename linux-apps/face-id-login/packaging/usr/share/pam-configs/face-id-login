@@ -1,0 +1,8 @@
+Name: Face ID Login authentication
+Default: yes
+Priority: 270
+Auth-Type: Primary
+Auth:
+	[success=end default=ignore]	pam_exec.so quiet_log /usr/lib/face-id-login/pam-face-auth
+Auth-Initial:
+	[success=end default=ignore]	pam_exec.so quiet_log /usr/lib/face-id-login/pam-face-auth

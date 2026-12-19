@@ -1,0 +1,13 @@
+Package: agy-autopilot
+Version: 1.2.0
+Section: devel
+Priority: optional
+Architecture: all
+Depends: python3, python3-gi, gir1.2-gtk-3.0, libpam0g
+Recommends: gnome-terminal | x-terminal-emulator
+Maintainer: Linux User <linux@local.lan>
+Description: Face ID & password-gated launcher for Antigravity CLI
+ Antigravity Autopilot authenticates via Face ID (face-id-login) by default and
+ falls back to your Linux user password via PAM before launching
+ `agy --dangerously-skip-permissions`, providing both a native GTK 3 desktop
+ launcher and a terminal CLI command (`agy-autopilot`).

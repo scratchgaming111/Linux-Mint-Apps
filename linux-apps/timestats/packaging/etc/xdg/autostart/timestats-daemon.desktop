@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TimeStats Tracker Daemon
+Comment=Autoruns on startup to record app timeframes, open durations, and Firefox website URLs
+Exec=/usr/bin/timestats-daemon
+Icon=timestats
+Terminal=false
+X-GNOME-Autostart-enabled=true
+StartupNotify=false
+NoDisplay=true

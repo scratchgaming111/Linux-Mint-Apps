@@ -1,0 +1,18 @@
+Package: timestats
+Version: 1.1.0
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.10), python3-pyqt6, python3-xlib, python3-psutil
+Replaces: chronostat
+Conflicts: chronostat
+Maintainer: linux <linux@localhost>
+Description: Statistical timeframe tracker for desktop apps and Firefox/browser websites
+ TimeStats runs a background tracker daemon on startup (X11 and Wayland fallback)
+ to record exact start/end timeframes of active focus sessions, app open lifetimes,
+ and browser websites (Firefox/LibreWolf/Waterfox/Floorp/Zen jsonlz4/places.sqlite
+ and Chromium multi-profile history). Includes a PyQt6 statistical dashboard and
+ Graphs Studio with KDE, Kaplan-Meier survival, log-rank test, Lorenz/Gini, Q-Q
+ plots with Jarque-Bera/KS tests, circadian heatmaps, ACF/PACF, Markov transition
+ matrices, Welch t-tests, Mann-Whitney U, daily goals/streaks, system tray, and
+ CSV/JSON/R export.

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Dark circular badge -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M54,4a50,50 0,1 0,0.01 0z" />
+    <!-- Outer accent ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,18a36,36 0,1 1,-25.46 10.54"
+        android:strokeColor="#38BDF8"
+        android:strokeLineCap="round"
+        android:strokeWidth="6" />
+    <!-- Inner RAM arc -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,30a24,24 0,1 1,-20.78 12"
+        android:strokeColor="#A78BFA"
+        android:strokeLineCap="round"
+        android:strokeWidth="5" />
+    <!-- Pulse center dot -->
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M54,46a8,8 0,1 0,0.01 0z" />
+</vector>

@@ -1,5 +1,5 @@
 <!-- generated-by: github-uploader -->
-# Environment Setup (`.env`) — Linux-Mint-Apps
+# Environment Setup (`.env`) — Projects
 
 Local `.env` file(s) were automatically excluded and ignored during upload so API keys, credentials, and local settings are never committed or pushed to GitHub.
 
@@ -13,11 +13,9 @@ Local `.env` file(s) were automatically excluded and ignored during upload so AP
 
 ## Excluded Environment Files
 
-### `pixel-watch-stocks/.env`
+### `Project.env`
 
-- **Create at:** `pixel-watch-stocks/.env`
-- **Example template:** `pixel-watch-stocks/.env.example` (`cp pixel-watch-stocks/.env.example pixel-watch-stocks/.env`)
-- **Note:** Locally configured as a symlink; create a regular file or symlink at this path.
+- **Create at:** `Project.env`
 - **Variables (11):** `FINNHUB_API_KEY`, `TWELVE_DATA_API_KEY`, `ALPHA_VANTAGE_API_KEY`, `FMP_API_KEY`, `POLYGON_API_KEY`, `TIINGO_API_KEY`, `MARKETSTACK_API_KEY`, `DEFAULT_WATCHLIST`, `POLL_INTERVAL_SECONDS`, `ENABLE_FINNHUB_WS`, `ENABLE_PUBLIC_KEYLESS_FALLBACK`
 
 Template (values omitted for security):
@@ -41,9 +39,11 @@ ENABLE_FINNHUB_WS=
 ENABLE_PUBLIC_KEYLESS_FALLBACK=
 ```
 
-### `Project.env`
+### `watch/pixel-watch-stocks/.env`
 
-- **Create at:** `Project.env`
+- **Create at:** `watch/pixel-watch-stocks/.env`
+- **Example template:** `watch/pixel-watch-stocks/.env.example` (`cp watch/pixel-watch-stocks/.env.example watch/pixel-watch-stocks/.env`)
+- **Note:** Locally configured as a symlink; create a regular file or symlink at this path.
 - **Variables (11):** `FINNHUB_API_KEY`, `TWELVE_DATA_API_KEY`, `ALPHA_VANTAGE_API_KEY`, `FMP_API_KEY`, `POLYGON_API_KEY`, `TIINGO_API_KEY`, `MARKETSTACK_API_KEY`, `DEFAULT_WATCHLIST`, `POLL_INTERVAL_SECONDS`, `ENABLE_FINNHUB_WS`, `ENABLE_PUBLIC_KEYLESS_FALLBACK`
 
 Template (values omitted for security):

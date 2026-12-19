@@ -1,4 +1,0 @@
-org.cinnamon.theme gtk-version-scrollbar-multiplier 1.5
-org.cinnamon.theme name 'Mint-Y-Dark-Aqua'
-org.cinnamon.theme symbolic-relative-size 0.67000000000000004
-org.cinnamon.theme theme-cache-updated 0

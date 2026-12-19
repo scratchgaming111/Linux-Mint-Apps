@@ -1,1 +1,0 @@
-"""TimeStats UI tabs package."""

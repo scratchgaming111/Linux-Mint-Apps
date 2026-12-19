@@ -1,0 +1,7 @@
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ] && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+    systemctl enable asus-sound-fix.service || true
+    systemctl restart asus-sound-fix.service || true
+fi

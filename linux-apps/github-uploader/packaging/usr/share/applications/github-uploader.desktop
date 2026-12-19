@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=GitHub Uploader
+GenericName=GitHub Project Uploader & Repo Assistant
+Comment=Upload local project folders to GitHub via link, API key, login, or smart repo recommendations
+Exec=/usr/bin/github-uploader
+Icon=github-uploader
+Terminal=false
+Type=Application
+Categories=Projects;
+Keywords=github;git;upload;push;repository;projects;
+StartupNotify=true

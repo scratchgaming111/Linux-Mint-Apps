@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Mint Driver
+GenericName=Graphics & Gaming Driver Setup
+Comment=Install Intel graphics, firmware, and gaming drivers (audio drivers ignored)
+Exec=mint-driver
+Icon=mint-driver
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=driver;intel;lunar lake;gpu;vulkan;mesa;vaapi;gaming;firmware;
+StartupNotify=true

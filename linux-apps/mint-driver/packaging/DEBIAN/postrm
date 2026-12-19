@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -e
+
+if [ "$1" = "purge" ]; then
+    rm -f /etc/profile.d/mint-driver-graphics.sh
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
+fi
+exit 0

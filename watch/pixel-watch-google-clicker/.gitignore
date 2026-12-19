@@ -1,0 +1,10 @@
+.env
+local.properties
+.gradle/
+build/
+app/build/
+.idea/
+*.iml
+*.apk
+*.aab
+.DS_Store

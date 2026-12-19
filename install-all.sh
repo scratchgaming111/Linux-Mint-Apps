@@ -43,16 +43,17 @@ EOF
 
 echo "==> [2/6] Building missing .deb packages..."
 DEB_PROJECTS=(
-  agy-autopilot
-  deb-manager
-  face-id-login
-  github-uploader
-  script2deb
-  script-runner
-  spotdl-manager
-  timestats
-  ventoy-manager
-  vivobook_sound_fix
+  linux-apps/agy-autopilot
+  linux-apps/battery-manager
+  linux-apps/deb-manager
+  linux-apps/face-id-login
+  linux-apps/github-uploader
+  linux-apps/script2deb
+  linux-apps/script-runner
+  linux-apps/spotdl-manager
+  linux-apps/timestats
+  linux-apps/ventoy-manager
+  system-and-themes/vivobook_sound_fix
 )
 
 DEB_FILES=()
@@ -77,7 +78,7 @@ for proj in "${DEB_PROJECTS[@]}"; do
 done
 
 echo "==> [3/6] Checking hitman3-smf-linux .deb..."
-HITMAN_DIR="$PROJECTS_ROOT/hitman3-smf-linux"
+HITMAN_DIR="$PROJECTS_ROOT/game-mods/hitman3-smf-linux"
 HITMAN_DEB="$(find_latest_deb "$HITMAN_DIR")"
 if [[ -z "$HITMAN_DEB" ]]; then
   SMF_DIR="$HITMAN_DIR/smf"
@@ -132,7 +133,7 @@ sudo apt-get update
 sudo apt-get install -y xdelta3 "${DEB_FILES[@]}"
 
 echo "==> [5/6] Setting up tokyo-night-mint theme, icons, cursors, and fonts..."
-THEME_PROJ="$PROJECTS_ROOT/tokyo-night-mint"
+THEME_PROJ="$PROJECTS_ROOT/system-and-themes/tokyo-night-mint"
 mkdir -p "$HOME/.local/share/fonts" "$HOME/.themes" "$HOME/.icons"
 
 if [[ -d "$THEME_PROJ/tools/font-root/usr/share/fonts" ]]; then
@@ -182,8 +183,8 @@ done
 
 if [[ "$AOH2_INSTALLED" == true ]]; then
   echo "    Installing aoh2-ai-mod-menu..."
-  chmod +x "$PROJECTS_ROOT/aoh2-ai-mod-menu/install.sh"
-  "$PROJECTS_ROOT/aoh2-ai-mod-menu/install.sh"
+  chmod +x "$PROJECTS_ROOT/game-mods/aoh2-ai-mod-menu/install.sh"
+  "$PROJECTS_ROOT/game-mods/aoh2-ai-mod-menu/install.sh"
 else
   echo "    Skipping aoh2-ai-mod-menu (Age of History II Steam folder not found)."
 fi
@@ -191,7 +192,7 @@ fi
 COOKIE_DIR="$HOME/.steam/debian-installation/steamapps/common/Cookie Clicker/resources/app/mods/local"
 if [[ -d "$COOKIE_DIR" ]]; then
   echo "    Installing cookie-clicker-mod-menu..."
-  chmod +x "$PROJECTS_ROOT/cookie-clicker-mod-menu/install.sh"
+  chmod +x "$PROJECTS_ROOT/game-mods/cookie-clicker-mod-menu/install.sh"
   "$PROJECTS_ROOT/cookie-clicker-mod-menu/install.sh"
 else
   echo "    Skipping cookie-clicker-mod-menu (Cookie Clicker Steam mods folder not found)."

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Battery Health Manager Daemon
+Comment=Logs battery health telemetry and automates power profiles
+Exec=/usr/bin/battery-manager-daemon
+Icon=battery-manager
+Terminal=false
+Categories=System;Utility;
+X-GNOME-Autostart-enabled=true
+NoDisplay=true

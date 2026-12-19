@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-export LD_LIBRARY_PATH="/home/linux/Projects/tokyo-night-mint/tools/root/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
-exec /home/linux/Projects/tokyo-night-mint/tools/root/usr/bin/sassc "$@"

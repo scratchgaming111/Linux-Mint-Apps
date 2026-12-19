@@ -1,0 +1,13 @@
+Package: mint-driver
+Version: 1.0.0
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, dpkg, apt, pkexec | policykit-1, pciutils, mesa-utils, vulkan-tools, vainfo
+Recommends: software-properties-common, zstd, curl
+Maintainer: linux <linux@localhost>
+Description: Hardware, Intel graphics, firmware, and gaming driver manager
+ Native GTK 3 application and CLI for diagnosing and installing Linux graphics,
+ video acceleration (VA-API), OpenCL/Level Zero compute, Intel Lunar Lake GuC
+ firmware, and 64/32-bit gaming drivers/tools while strictly ignoring and
+ protecting existing audio drivers and packages.

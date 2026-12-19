@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Script Runner
+GenericName=Drag & Drop Script Runner
+Comment=Run .deb, .sh, .run, and Linux scripts as standard user or with on-demand Run as Admin
+Exec=/usr/bin/script-runner %F
+Icon=script-runner
+Terminal=false
+Categories=Projects;
+Keywords=deb;sh;run;script;installer;sudo;admin;drag;drop;
+MimeType=application/vnd.debian.binary-package;application/x-shellscript;text/x-shellscript;application/x-executable;
+StartupNotify=true

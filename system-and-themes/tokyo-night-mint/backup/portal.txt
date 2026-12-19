@@ -1,0 +1,3 @@
+org.x.apps.portal accent-rgb ''
+org.x.apps.portal color-scheme 'default'
+org.x.apps.portal high-contrast false
