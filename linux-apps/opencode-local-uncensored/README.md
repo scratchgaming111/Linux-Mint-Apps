@@ -8,7 +8,7 @@ Zero-dependency local uncensored LLM runner & OpenCode v2 (`opencode-rune 2.6.7`
 |---|---|---|
 | CPU | Intel Core Ultra 7 256V (8 cores, AVX-VNNI) | `-t 6` leaves 2 cores responsive |
 | GPU | Intel Arc 130V / 140V (Xe2 iGPU, unified memory) | [`ggml-org/llama.cpp`](https://github.com/ggml-org/llama.cpp) prebuilt **Vulkan** binary (~29.5 MB) — zero compilation |
-| Memory | 15 GiB LPDDR5x total (no swap) | 4B–9B `Q4_K_M` GGUFs + `q8_0` KV cache (`-ctk q8_0 -ctv q8_0`) |
+| Memory | 15 GiB LPDDR5x total (11.3 GiB Vulkan budget, no swap) | 4B–9B `Q4_K_M` GGUFs + `-np 1` + `-cram 1024` + `q8_0`/`q4_0` KV cache |
 | OpenCode | `opencode-rune 2.6.7` | Uses OpenCode **v2** schema (`providers`, `package: "aisdk:@ai-sdk/openai-compatible"`, `settings.baseURL`) |
 | Storage | 938 GB NVMe (~865 GB free) | Models stored in `~/.local/share/opencode-local-uncensored/models/` |
 
@@ -23,13 +23,25 @@ Zero-dependency local uncensored LLM runner & OpenCode v2 (`opencode-rune 2.6.7`
 
 ## Curated Model Catalog
 
-| Model ID | Size | Est. RAM | Default Ctx | Best For |
+| Model ID | Size | Est. RAM | Default / Max Ctx | Best For |
 |---|---:|---:|---:|---|
-| `qwen3.5-9b-abliterated` | 5.63 GB | ~7.8 GB | 16384 | Best overall quality & OpenCode tool calling |
-| `qwen3.5-9b-heretic` | 5.78 GB | ~8.0 GB | 16384 | Best uncensored reasoning (Heretic ablation) |
-| `qwen3.5-4b-heretic` | 2.78 GB | ~4.8 GB | 32768 | Fastest speed; plenty of RAM left for apps |
-| `qwen2.5-coder-7b-abliterated` | 4.68 GB | ~6.6 GB | 16384 | Non-thinking pure code specialist |
-| `qwen3-8b-abliterated` | 5.03 GB | ~7.0 GB | 16384 | Balanced classic Qwen 3 v2 |
+| `qwen3.5-9b-abliterated` | 5.63 GB | ~8.6 GB | 131072 / 262144 | Best overall quality & OpenCode tool calling (`q8_0` at 128K; `q4_0` for 256K) |
+| `qwen3.5-9b-heretic` | 5.78 GB | ~8.8 GB | 131072 / 262144 | Best uncensored reasoning (Heretic ablation, 128K default / 256K `q4_0`) |
+| `qwen3.5-4b-heretic` | 2.78 GB | ~7.5 GB | 262144 / 262144 | Fastest speed & full native 256K context with `q8_0` KV cache |
+| `qwen2.5-coder-7b-abliterated` | 4.68 GB | ~7.2 GB | 32768 / 131072* | Non-thinking pure code specialist (*YaRN auto-enabled above 32K) |
+| `qwen3-8b-abliterated` | 5.03 GB | ~8.0 GB | 32768 / 131072* | Balanced classic Qwen 3 v2 (*YaRN auto-enabled above 32K) |
+
+## Long Context Guide (Why 5M Tokens Isn't Possible Locally)
+
+Qwen 3.5's hybrid **Gated DeltaNet** architecture (only **8 of 32 layers** use full KV attention) makes its KV cache **~4× smaller** than classic transformers:
+
+- **5,000,000 tokens** would require **~81 GiB** of KV cache at `q8_0` (or **~43 GiB** at `q4_0`) — far beyond this laptop's **15 GiB RAM / 11.3 GiB Vulkan** ceiling — and at ~296 tok/s prompt eval would take **~4.7+ hours** per prompt. It is also **19×** past Qwen 3.5's native 256K training length.
+- **Recommended daily max:** `qwen3.5-9b-abliterated` at **128K (`131072`)** with `q8_0` KV, `-np 1`, and `-cram 1024` (8× larger than before, leaves ~1.8 GiB RAM free with browser/apps open).
+- **Full native 256K (`262144`):**
+  - On 9B: `./uncensored-ai start qwen3.5-9b-abliterated --ctx 256k --kv-type q4_0` (close heavy apps first — leaves ~1.0 GiB free with Steam/Firefox/Discord open).
+  - On 4B (comfortably fits with `q8_0`): `./uncensored-ai start qwen3.5-4b-heretic --ctx native`
+- **Dense models (7B/8B):** stay at native **32K** by default; passing `--ctx 64k` or `--ctx 128k` automatically enables YaRN RoPE scaling.
+- Keep OpenCode's context limit in sync with your running server via `./uncensored-ai configure-opencode --sync-running`.
 
 ## Quickstart
 

@@ -19,7 +19,7 @@
             "temperature": true,
             "reasoning": { "supported": true }
           },
-          "limit": { "context": 16384, "output": 4096 }
+          "limit": { "context": 131072, "output": 8192 }
         },
         "qwen3.5-4b-heretic": {
           "name": "DeepSeek-V4-Pro Qwen 3.5 4B Heretic (i1-Q4_K_M)",
@@ -30,7 +30,7 @@
             "temperature": true,
             "reasoning": { "supported": true }
           },
-          "limit": { "context": 32768, "output": 4096 }
+          "limit": { "context": 262144, "output": 8192 }
         }
       }
     }

@@ -131,6 +131,36 @@ def build_library_env(server_bin: Path, safe_fp16: bool = False) -> dict[str, st
     return env
 
 
+KV_BYTES_PER_ELEM = {
+    "f16": 2.0,
+    "q8_0": 34.0 / 32.0,
+    "q4_0": 18.0 / 32.0,
+}
+
+
+def estimate_kv_gib(info: dict[str, Any], ctx: int, kv_type: str) -> float | None:
+    elems = info.get("kv_elems_per_token")
+    if not elems:
+        return None
+    bpe = KV_BYTES_PER_ELEM.get(kv_type, 34.0 / 32.0)
+    return (elems * bpe * ctx) / (1024 ** 3)
+
+
+def parse_ctx_value(raw: str, info: dict[str, Any]) -> int:
+    val = str(raw).strip().lower()
+    if val in ("", "0", "default"):
+        return int(info["default_ctx"])
+    if val == "native":
+        return int(info.get("native_ctx", info["default_ctx"]))
+    if val == "max":
+        return int(info.get("max_ctx", info.get("native_ctx", info["default_ctx"])))
+    if val.endswith("k"):
+        return int(float(val[:-1]) * 1024)
+    if val.endswith("m"):
+        return int(float(val[:-1]) * 1024 * 1024)
+    return int(val)
+
+
 def cmd_list(_args: argparse.Namespace) -> int:
     catalog = load_catalog()
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
@@ -143,11 +173,14 @@ def cmd_list(_args: argparse.Namespace) -> int:
         badge = c("[DOWNLOADED]", OK) if installed else c("[available]", MUTED)
         tag = c(f"<{info['recommended_tag']}>", BLUE)
         caps = "tools" + (", reasoning" if info.get("reasoning") else "")
+        native_ctx = info.get("native_ctx", info["default_ctx"])
+        max_ctx = info.get("max_ctx", native_ctx)
         print(f"  {c(model_id, BOLD + FG)}  {tag}  {badge}")
         print(
             f"    {c('Size:', MUTED)} {info['size_gb']:.2f} GB   "
             f"{c('Est. RAM:', MUTED)} ~{info['ram_estimate_gb']:.1f} GB   "
-            f"{c('Ctx:', MUTED)} {info['default_ctx']}   "
+            f"{c('Ctx (def/native/max):', MUTED)} {info['default_ctx']}/{native_ctx}/{max_ctx}   "
+            f"{c('Out:', MUTED)} {info['max_output']}   "
             f"{c('Caps:', MUTED)} {caps}"
         )
         print(f"    {c('Source:', MUTED)} {info['source_model']} -> {info['repo']}")
@@ -203,7 +236,12 @@ def cmd_status(_args: argparse.Namespace) -> int:
             except json.JSONDecodeError:
                 pass
         url = f"http://{meta.get('host', DEFAULT_HOST)}:{meta.get('port', DEFAULT_PORT)}"
-        print(f"  {c('Server process:', MUTED):<22} {c('RUNNING', OK)} (PID {pid}, model={meta.get('model_id', '?')}, {url})")
+        details = (
+            f"PID {pid}, model={meta.get('model_id', '?')}, "
+            f"ctx={meta.get('ctx', '?')}, kv={meta.get('kv_type', 'q8_0')}, "
+            f"np={meta.get('parallel', '?')}, cram={meta.get('cache_ram_mb', '?')}MiB, {url}"
+        )
+        print(f"  {c('Server process:', MUTED):<22} {c('RUNNING', OK)} ({details})")
     else:
         print(f"  {c('Server process:', MUTED):<22} {c('stopped', MUTED)}")
 
@@ -365,13 +403,62 @@ def cmd_start(args: argparse.Namespace) -> int:
         print(c(f"Server is already running (PID {existing_pid}). Stopping it first...", WARN))
         cmd_stop(args)
 
-    ctx = args.ctx or info["default_ctx"]
-    threads = args.threads or catalog["hardware_profile"]["default_threads"]
+    hw = catalog["hardware_profile"]
+    try:
+        ctx = parse_ctx_value(args.ctx, info)
+    except ValueError:
+        print(c(f"Invalid --ctx value '{args.ctx}'. Use an integer, '64k', '128k', '256k', 'native', or 'max'.", ERR))
+        return 1
+
+    if ctx < 2048:
+        print(c(f"Refusing --ctx {ctx} (minimum is 2048).", ERR))
+        return 1
+
+    kv_type = args.kv_type or info.get("default_kv_type") or hw.get("default_kv_type", "q8_0")
+    parallel = args.parallel if args.parallel > 0 else int(hw.get("default_parallel", 1))
+    cache_ram = args.cache_ram if args.cache_ram >= 0 else int(hw.get("default_cache_ram_mb", 1024))
+    threads = args.threads or int(hw["default_threads"])
     host = args.host
     port = args.port
 
-    if ctx > catalog["hardware_profile"]["safe_max_ctx"]:
-        print(c(f"Warning: --ctx {ctx} may exceed your 15 GiB unified memory budget.", WARN))
+    max_ctx = int(info.get("max_ctx", info.get("native_ctx", hw.get("hard_max_ctx", 262144))))
+    native_ctx = int(info.get("native_ctx", info["default_ctx"]))
+    kv_est = estimate_kv_gib(info, ctx, kv_type)
+    if ctx > max_ctx:
+        if kv_est is not None:
+            print(
+                c(
+                    f"Warning: --ctx {ctx:,} exceeds {model_id}'s max supported context ({max_ctx:,}). "
+                    f"KV cache alone would take ~{kv_est:.1f} GiB at {kv_type} (above your 15 GiB RAM / 11.3 GiB Vulkan limit).",
+                    WARN,
+                )
+            )
+        else:
+            print(c(f"Warning: --ctx {ctx:,} exceeds {model_id}'s max supported context ({max_ctx:,}).", WARN))
+        if not args.force_ctx:
+            print(c(f"Clamping to {max_ctx:,}. Pass --force-ctx to override.", WARN))
+            ctx = max_ctx
+            kv_est = estimate_kv_gib(info, ctx, kv_type)
+
+    if kv_est is not None:
+        _, avail = get_system_ram_gb()
+        print(c(f"  Est. KV cache ({kv_type}, {ctx:,} tok): ~{kv_est:.2f} GiB  |  System RAM free now: {avail:.1f} GiB", MUTED))
+        if kv_type == "q8_0" and ctx > int(hw.get("safe_max_ctx", 131072)) and info["size_gb"] > 4.0:
+            print(
+                c(
+                    f"  Tip: {ctx:,} tokens at q8_0 on a 9B model is tight on 15 GiB RAM with no swap. "
+                    "Prefer --kv-type q4_0, --ctx 128k, or model 'qwen3.5-4b-heretic'.",
+                    WARN,
+                )
+            )
+
+    yarn_scale = None
+    yarn_orig = info.get("yarn_orig_ctx")
+    if yarn_orig and ctx > int(yarn_orig):
+        yarn_scale = round(ctx / float(yarn_orig), 4)
+        print(c(f"  Auto-enabling YaRN RoPE scaling: scale={yarn_scale} (orig_ctx={yarn_orig})", CYAN))
+    elif ctx > native_ctx and not yarn_orig:
+        print(c(f"  Warning: --ctx {ctx:,} exceeds native training length ({native_ctx:,}); quality may degrade.", WARN))
 
     cmd = [
         str(server_bin),
@@ -381,13 +468,23 @@ def cmd_start(args: argparse.Namespace) -> int:
         "--port", str(port),
         "-ngl", str(args.gpu_layers),
         "-c", str(ctx),
+        "-np", str(parallel),
         "-t", str(threads),
         "-fa", "on",
-        "-ctk", "q8_0",
-        "-ctv", "q8_0",
+        "-ctk", kv_type,
+        "-ctv", kv_type,
+        "-cram", str(cache_ram),
         "--jinja",
         "--metrics",
     ]
+    if yarn_scale is not None:
+        cmd.extend([
+            "--rope-scaling", "yarn",
+            "--rope-scale", str(yarn_scale),
+            "--yarn-orig-ctx", str(yarn_orig),
+        ])
+    if args.cache_reuse > 0:
+        cmd.extend(["--cache-reuse", str(args.cache_reuse)])
     if args.no_think:
         cmd.extend(["--reasoning", "off"])
 
@@ -396,7 +493,17 @@ def cmd_start(args: argparse.Namespace) -> int:
 
     print(c(f"Starting llama-server with {info['name']}", BOLD + CYAN))
     extras = "  |  thinking=off" if args.no_think else ""
-    print(c(f"  Endpoint: http://{host}:{port}/v1  |  ctx={ctx}  |  ngl={args.gpu_layers}  |  kv=q8_0  |  fa=on  |  jinja=on{extras}", MUTED))
+    if yarn_scale is not None:
+        extras += f"  |  yarn={yarn_scale}x"
+    if args.cache_reuse > 0:
+        extras += f"  |  cache-reuse={args.cache_reuse}"
+    print(
+        c(
+            f"  Endpoint: http://{host}:{port}/v1  |  ctx={ctx:,}  |  np={parallel}  |  "
+            f"kv={kv_type}  |  cram={cache_ram}MiB  |  ngl={args.gpu_layers}  |  fa=on  |  jinja=on{extras}",
+            MUTED,
+        )
+    )
     if args.safe_fp16:
         print(c("  Workaround enabled: GGML_VK_DISABLE_F16=1", WARN))
 
@@ -424,6 +531,10 @@ def cmd_start(args: argparse.Namespace) -> int:
                 "host": host,
                 "port": port,
                 "ctx": ctx,
+                "kv_type": kv_type,
+                "parallel": parallel,
+                "cache_ram_mb": cache_ram,
+                "yarn_scale": yarn_scale,
                 "safe_fp16": args.safe_fp16,
                 "no_think": args.no_think,
                 "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -493,7 +604,20 @@ def cmd_logs(args: argparse.Namespace) -> int:
     return 0
 
 
-def build_opencode_provider(catalog: dict[str, Any], host: str, port: int) -> dict[str, Any]:
+def build_opencode_provider(
+    catalog: dict[str, Any],
+    host: str,
+    port: int,
+    ctx_override: int | None = None,
+    output_override: int | None = None,
+    sync_running: bool = False,
+) -> dict[str, Any]:
+    running_meta: dict[str, Any] = {}
+    if sync_running and META_FILE.exists():
+        try:
+            running_meta = json.loads(META_FILE.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            pass
     models_cfg: dict[str, Any] = {}
     for model_id, info in catalog["models"].items():
         caps: dict[str, Any] = {
@@ -504,12 +628,18 @@ def build_opencode_provider(catalog: dict[str, Any], host: str, port: int) -> di
         }
         if info.get("reasoning"):
             caps["reasoning"] = {"supported": True}
+        ctx_limit = info["default_ctx"]
+        if sync_running and running_meta.get("model_id") == model_id and running_meta.get("ctx"):
+            ctx_limit = int(running_meta["ctx"])
+        if ctx_override:
+            ctx_limit = ctx_override
+        out_limit = output_override or info["max_output"]
         models_cfg[model_id] = {
             "name": info["name"],
             "capabilities": caps,
             "limit": {
-                "context": info["default_ctx"],
-                "output": info["max_output"],
+                "context": ctx_limit,
+                "output": out_limit,
             },
         }
     return {
@@ -541,9 +671,25 @@ def cmd_configure_opencode(args: argparse.Namespace) -> int:
         backup.write_text(raw, encoding="utf-8")
         print(c(f"Backed up existing config -> {backup}", MUTED))
 
+    ctx_override = None
+    if args.ctx:
+        ref_info = catalog["models"].get(args.model, next(iter(catalog["models"].values())))
+        try:
+            ctx_override = parse_ctx_value(args.ctx, ref_info)
+        except ValueError:
+            print(c(f"Invalid --ctx value '{args.ctx}'.", ERR))
+            return 1
+
     config.setdefault("$schema", "https://opencode.ai/config.json")
     providers = config.setdefault("providers", {})
-    providers[PROVIDER_ID] = build_opencode_provider(catalog, args.host, args.port)
+    providers[PROVIDER_ID] = build_opencode_provider(
+        catalog,
+        args.host,
+        args.port,
+        ctx_override=ctx_override,
+        output_override=args.max_output or None,
+        sync_running=args.sync_running,
+    )
 
     if args.set_default:
         if args.model not in catalog["models"]:
@@ -655,7 +801,12 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("model_id", help="Model ID from 'list'")
     st.add_argument("--host", default=DEFAULT_HOST)
     st.add_argument("--port", type=int, default=DEFAULT_PORT)
-    st.add_argument("--ctx", type=int, default=0, help="Context window (0 = model default)")
+    st.add_argument("--ctx", default="0", help="Context window (e.g. 64k, 128k, 256k, native, max; 0 = model default)")
+    st.add_argument("--kv-type", choices=["q8_0", "q4_0", "f16"], default="", help="KV cache quant type (default: model/profile q8_0; use q4_0 for max context)")
+    st.add_argument("--parallel", "-np", type=int, default=0, help="Concurrent server slots (default: 1 for OpenCode to avoid KV/state waste)")
+    st.add_argument("--cache-ram", type=int, default=-1, help="Max prompt cache RAM in MiB (default: 1024; 0 disables)")
+    st.add_argument("--cache-reuse", type=int, default=0, help="Min chunk size for KV shifting cache reuse (optional, e.g. 256 for dense models)")
+    st.add_argument("--force-ctx", action="store_true", help="Allow --ctx above model's max_ctx without clamping")
     st.add_argument("--threads", type=int, default=0, help="CPU threads (0 = profile default)")
     st.add_argument("--gpu-layers", type=int, default=99, help="Layers offloaded to Arc Vulkan GPU")
     st.add_argument("--safe-fp16", action="store_true", help="Set GGML_VK_DISABLE_F16=1 if Intel iGPU produces NaNs")
@@ -671,6 +822,9 @@ def build_parser() -> argparse.ArgumentParser:
     co.add_argument("--project", default="", help="Write to <dir>/opencode.json instead of global config")
     co.add_argument("--host", default=DEFAULT_HOST)
     co.add_argument("--port", type=int, default=DEFAULT_PORT)
+    co.add_argument("--ctx", default="", help="Override context limit for all catalog models (e.g. 128k, 256k)")
+    co.add_argument("--max-output", type=int, default=0, help="Override max output tokens (0 = model default)")
+    co.add_argument("--sync-running", action="store_true", help="Match the active model's context limit to the running llama-server")
     co.add_argument("--set-default", action="store_true", help="Also set default OpenCode model")
     co.add_argument("--model", default="qwen3.5-9b-abliterated", help="Model ID when using --set-default")
 
