@@ -185,6 +185,8 @@ class ApkInstallDialog(QDialog):
         btn_row = QHBoxLayout()
         self.btn_start_backend = QPushButton("Start Android")
         self.btn_start_backend.clicked.connect(self._on_start_backend)
+        self.btn_refresh_status = QPushButton("Refresh")
+        self.btn_refresh_status.clicked.connect(self._refresh_backend_status)
         self.btn_launch = QPushButton("Launch App")
         self.btn_launch.setObjectName("PrimaryButton")
         self.btn_launch.setVisible(False)
@@ -195,6 +197,7 @@ class ApkInstallDialog(QDialog):
         self.btn_close = QPushButton("Close")
         self.btn_close.clicked.connect(self.reject)
         btn_row.addWidget(self.btn_start_backend)
+        btn_row.addWidget(self.btn_refresh_status)
         btn_row.addStretch()
         btn_row.addWidget(self.btn_close)
         btn_row.addWidget(self.btn_launch)
@@ -242,10 +245,14 @@ class ApkInstallDialog(QDialog):
 
     def _refresh_backend_status(self) -> None:
         st = self.backend.status()
-        if st.running:
-            self.lbl_backend.setText(f"{st.name} — Online ({st.detail})")
+        adb_st = getattr(self.backend, "adb", self.backend).status()
+        if st.running or adb_st.running:
+            active_detail = adb_st.detail if adb_st.running else st.detail
+            self.lbl_backend.setText(f"{st.name} — Online ({active_detail})")
             self.lbl_backend.setStyleSheet(badge_style("ok"))
             self.btn_start_backend.setVisible(False)
+            self.status_label.setText("")
+            self.status_label.setStyleSheet("")
             if self.apk_info:
                 self.btn_install.setEnabled(True)
         else:
@@ -253,7 +260,9 @@ class ApkInstallDialog(QDialog):
             self.lbl_backend.setStyleSheet(badge_style("warn"))
             self.btn_start_backend.setVisible(st.available)
             self.status_label.setText(
-                "Android backend is not running yet. Start Android (or connect an ADB device), then press Install APK."
+                "No Android VM or ADB device is running right now.\n"
+                "• Start Android (or connect a USB / wireless ADB device), then press Refresh or Install APK.\n"
+                "• First time on QEMU/KVM? Download images in WSA-Next Linux → Releases & Images."
             )
             self.status_label.setStyleSheet(badge_style("warn"))
             if self.apk_info:

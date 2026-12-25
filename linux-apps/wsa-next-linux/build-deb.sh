@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG="wsa-next-linux"
-VER="0.6.1"
+VER="0.6.2"
 ARCH="$(dpkg --print-architecture)"
 STAGE="$ROOT/build/deb-root"
 OUT="$ROOT/dist/${PKG}_${VER}_${ARCH}.deb"

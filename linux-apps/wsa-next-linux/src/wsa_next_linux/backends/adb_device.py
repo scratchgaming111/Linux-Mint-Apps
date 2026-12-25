@@ -18,10 +18,62 @@ class AdbBackend(AndroidBackend):
     def _bin(self) -> str | None:
         return shutil.which("adb")
 
-    def _cmd(self, *args: str) -> list[str]:
+    def online_devices(self) -> list[str]:
+        binary = self._bin()
+        if not binary:
+            return []
+        try:
+            proc = subprocess.run([binary, "devices"], capture_output=True, text=True, timeout=5.0)
+        except Exception:
+            return []
+        devices: list[str] = []
+        for line in proc.stdout.splitlines()[1:]:
+            parts = line.strip().split()
+            if len(parts) >= 2 and parts[1] == "device":
+                devices.append(parts[0])
+        return devices
+
+    def _resolve_target(self, *, try_connect: bool = False) -> tuple[str | None, str]:
+        """Return (serial_to_use, error_message_if_none)."""
+        binary = self._bin()
+        if not binary:
+            return None, "adb is not installed. Run: sudo apt install adb"
+
+        online = self.online_devices()
+        if self.target and self.target in online:
+            return self.target, ""
+
+        if try_connect and self.target and ":" in self.target:
+            try:
+                subprocess.run(
+                    [binary, "connect", self.target],
+                    capture_output=True,
+                    text=True,
+                    timeout=5.0,
+                )
+            except Exception:
+                pass
+            online = self.online_devices()
+            if self.target in online:
+                return self.target, ""
+
+        if len(online) == 1:
+            return online[0], ""
+        if len(online) > 1:
+            return None, (
+                f"Configured ADB target '{self.target}' is not connected. "
+                f"Online devices: {', '.join(online)}. Update ADB target in Backups & Settings."
+            )
+        return None, (
+            f"No Android device or VM is running (target '{self.target or 'default'}' is offline).\n"
+            "Start your Android VM/emulator, or connect a device with USB debugging / `adb connect <ip:port>`."
+        )
+
+    def _cmd(self, *args: str, target_override: str | None = None) -> list[str]:
         binary = self._bin() or "adb"
-        if self.target:
-            return [binary, "-s", self.target, *args]
+        tgt = target_override if target_override is not None else self.target
+        if tgt:
+            return [binary, "-s", tgt, *args]
         return [binary, *args]
 
     def run(self, *args: str, timeout: float = 30.0) -> subprocess.CompletedProcess[str]:
@@ -35,16 +87,27 @@ class AdbBackend(AndroidBackend):
         if not binary:
             return BackendStatus(name=self.name, available=False, running=False, detail="adb not installed")
         try:
-            proc = subprocess.run([binary, "devices"], capture_output=True, text=True, timeout=5.0)
-            lines = [ln.strip() for ln in proc.stdout.splitlines()[1:] if ln.strip()]
-            online = [ln for ln in lines if ln.endswith("\tdevice") or " device" in ln]
+            online = self.online_devices()
             if self.target:
-                matched = any(ln.startswith(self.target) for ln in online)
+                if self.target in online:
+                    return BackendStatus(
+                        name=self.name,
+                        available=True,
+                        running=True,
+                        detail=f"target {self.target} connected",
+                    )
+                if len(online) == 1:
+                    return BackendStatus(
+                        name=self.name,
+                        available=True,
+                        running=True,
+                        detail=f"using online device {online[0]} (configured target {self.target} offline)",
+                    )
                 return BackendStatus(
                     name=self.name,
                     available=True,
-                    running=matched,
-                    detail=f"target {self.target} {'connected' if matched else 'offline'} ({len(online)} total online)",
+                    running=False,
+                    detail=f"no Android device connected ({self.target} offline)",
                 )
             return BackendStatus(
                 name=self.name,
@@ -75,22 +138,47 @@ class AdbBackend(AndroidBackend):
         return True, "No ADB target configured to disconnect."
 
     def install_apk(self, apk_path: Path) -> tuple[bool, str]:
+        target, err = self._resolve_target(try_connect=True)
+        if not target:
+            return False, err
         try:
-            proc = self.run("install", "-r", str(apk_path), timeout=120.0)
-            return proc.returncode == 0, (proc.stdout + proc.stderr).strip()
+            proc = subprocess.run(
+                self._cmd("install", "-r", str(apk_path), target_override=target),
+                capture_output=True,
+                text=True,
+                timeout=120.0,
+            )
+            out = (proc.stdout + proc.stderr).strip()
+            return proc.returncode == 0, out or f"Installed on {target}"
         except Exception as exc:
             return False, str(exc)
 
     def uninstall_app(self, package: str) -> tuple[bool, str]:
+        target, err = self._resolve_target(try_connect=True)
+        if not target:
+            return False, err
         try:
-            proc = self.run("uninstall", package, timeout=60.0)
+            proc = subprocess.run(
+                self._cmd("uninstall", package, target_override=target),
+                capture_output=True,
+                text=True,
+                timeout=60.0,
+            )
             return proc.returncode == 0, (proc.stdout + proc.stderr).strip()
         except Exception as exc:
             return False, str(exc)
 
     def list_apps(self) -> list[tuple[str, str]]:
+        target, _err = self._resolve_target(try_connect=False)
+        if not target:
+            return []
         try:
-            proc = self.run("shell", "pm", "list", "packages", "-3", timeout=15.0)
+            proc = subprocess.run(
+                self._cmd("shell", "pm", "list", "packages", "-3", target_override=target),
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+            )
         except Exception:
             return []
         apps: list[tuple[str, str]] = []
@@ -103,16 +191,22 @@ class AdbBackend(AndroidBackend):
         return sorted(apps)
 
     def launch_app(self, package: str, activity: str = "") -> tuple[bool, str]:
+        target, err = self._resolve_target(try_connect=True)
+        if not target:
+            return False, err
         try:
             if activity:
                 comp = f"{package}/{activity}"
-                proc = self.run("shell", "am", "start", "-n", comp, timeout=15.0)
+                args = ("shell", "am", "start", "-n", comp)
             else:
-                proc = self.run(
-                    "shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1",
-                    timeout=15.0,
-                )
-            return proc.returncode == 0, (proc.stdout + proc.stderr).strip() or f"Launched {package}"
+                args = ("shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1")
+            proc = subprocess.run(
+                self._cmd(*args, target_override=target),
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+            )
+            return proc.returncode == 0, (proc.stdout + proc.stderr).strip() or f"Launched {package} on {target}"
         except Exception as exc:
             return False, str(exc)
 
