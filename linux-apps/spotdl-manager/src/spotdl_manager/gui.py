@@ -103,25 +103,25 @@ _APP_CSS = b"""
     font-weight: bold;
     min-width: 74px;
 }
-.badge-playlist { background-color: #e8f5e9; color: #1b5e20; }
-.badge-album    { background-color: #f3e5f5; color: #4a148c; }
-.badge-track    { background-color: #e3f2fd; color: #0d47a1; }
-.badge-artist   { background-color: #fff3e0; color: #e65100; }
-.badge-pair     { background-color: #fce4ec; color: #880e4f; }
-.badge-youtube  { background-color: #ffebee; color: #b71c1c; }
-.badge-file     { background-color: #eceff1; color: #37474f; }
-.badge-library  { background-color: #e0f2f1; color: #004d40; }
-.badge-search   { background-color: #ede7f6; color: #311b92; }
-.badge-empty    { background-color: #eeeeee; color: #616161; }
+.badge-playlist { background-color: rgba(34, 197, 94, 0.20); color: #86efac; }
+.badge-album    { background-color: rgba(168, 85, 247, 0.22); color: #d8b4fe; }
+.badge-track    { background-color: rgba(56, 189, 248, 0.20); color: #7dd3fc; }
+.badge-artist   { background-color: rgba(251, 146, 60, 0.22); color: #fdba74; }
+.badge-pair     { background-color: rgba(244, 114, 182, 0.20); color: #f9a8d4; }
+.badge-youtube  { background-color: rgba(248, 113, 113, 0.22); color: #fca5a5; }
+.badge-file     { background-color: rgba(148, 163, 184, 0.22); color: #cbd5e1; }
+.badge-library  { background-color: rgba(45, 212, 191, 0.20); color: #5eead4; }
+.badge-search   { background-color: rgba(129, 140, 248, 0.22); color: #a5b4fc; }
+.badge-empty    { background-color: rgba(100, 116, 139, 0.22); color: #94a3b8; }
 .box-status {
     border-radius: 4px;
     padding: 2px 6px;
     font-size: 8pt;
     font-weight: bold;
 }
-.status-running { background-color: #fff8e1; color: #f57f17; }
-.status-done    { background-color: #e8f5e9; color: #1b5e20; }
-.status-failed  { background-color: #ffebee; color: #b71c1c; }
+.status-running { background-color: rgba(245, 158, 11, 0.22); color: #fde68a; }
+.status-done    { background-color: rgba(34, 197, 94, 0.22); color: #86efac; }
+.status-failed  { background-color: rgba(239, 68, 68, 0.22); color: #fca5a5; }
 """
 
 _BADGE_CLASSES = (

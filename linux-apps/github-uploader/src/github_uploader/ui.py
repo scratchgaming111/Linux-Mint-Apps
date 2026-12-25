@@ -142,46 +142,115 @@ class MainWindow(QMainWindow):
     def _apply_theme(self) -> None:
         self.setStyleSheet(
             """
-            QMainWindow { background-color: #f6f8fa; }
+            QMainWindow, QWidget {
+                background-color: #161822;
+                color: #e2e8f0;
+            }
             QGroupBox {
                 font-weight: 600;
-                border: 1px solid #d0d7de;
-                border-radius: 6px;
+                border: 1px solid #2d3348;
+                border-radius: 8px;
                 margin-top: 10px;
-                padding-top: 10px;
-                background-color: #ffffff;
+                padding-top: 12px;
+                background-color: #1e2230;
+                color: #f8fafc;
             }
             QGroupBox::title {
                 subcontrol-origin: margin;
                 left: 10px;
                 padding: 0 6px;
-                color: #1f2328;
+                color: #7dcfff;
+            }
+            QTabWidget::pane {
+                border: 1px solid #2d3348;
+                border-radius: 6px;
+                background-color: #161822;
+            }
+            QTabBar::tab {
+                background-color: #12141c;
+                color: #94a3b8;
+                border: 1px solid #2d3348;
+                border-bottom: none;
+                padding: 7px 14px;
+                margin-right: 2px;
+                border-top-left-radius: 6px;
+                border-top-right-radius: 6px;
+            }
+            QTabBar::tab:selected {
+                background-color: #1e2230;
+                color: #7dcfff;
+                font-weight: 600;
+            }
+            QTabBar::tab:hover:!selected {
+                background-color: #1a1e2e;
+                color: #e2e8f0;
             }
             QPushButton {
                 padding: 6px 12px;
-                border-radius: 5px;
-                border: 1px solid #d0d7de;
-                background-color: #f6f8fa;
-                color: #1f2328;
-            }
-            QPushButton:hover { background-color: #eaeef2; }
-            QPushButton#primaryBtn {
-                background-color: #1f883d;
-                color: #ffffff;
-                border: 1px solid #1a7f37;
+                border-radius: 6px;
+                border: 1px solid #394260;
+                background-color: #272d42;
+                color: #e2e8f0;
                 font-weight: 600;
             }
-            QPushButton#primaryBtn:hover { background-color: #1a7f37; }
-            QPushButton#dangerBtn {
-                color: #cf222e;
-                border-color: #f0b7b7;
-                background-color: #fff8f8;
+            QPushButton:hover { background-color: #313954; }
+            QPushButton:disabled {
+                background-color: #1c2030;
+                color: #64748b;
+                border-color: #262b3d;
             }
+            QPushButton#primaryBtn {
+                background-color: #16a34a;
+                color: #ffffff;
+                border: 1px solid #22c55e;
+                font-weight: 600;
+            }
+            QPushButton#primaryBtn:hover { background-color: #15803d; }
+            QPushButton#dangerBtn {
+                color: #fecaca;
+                border-color: #ef4444;
+                background-color: #7f1d1d;
+            }
+            QPushButton#dangerBtn:hover { background-color: #991b1b; }
             QLineEdit, QComboBox, QPlainTextEdit, QListWidget, QTreeWidget, QTableWidget {
-                border: 1px solid #d0d7de;
+                border: 1px solid #333b54;
+                border-radius: 6px;
+                background-color: #141722;
+                color: #f1f5f9;
+                selection-background-color: #264f78;
+                selection-color: #f8fafc;
+            }
+            QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus {
+                border-color: #7aa2f7;
+            }
+            QHeaderView::section {
+                background-color: #1a1e2e;
+                color: #cbd5e1;
+                border: none;
+                border-bottom: 1px solid #2d3348;
+                padding: 5px 8px;
+                font-weight: 600;
+            }
+            QProgressBar {
+                background-color: #141722;
+                border: 1px solid #2d3348;
                 border-radius: 5px;
-                background-color: #ffffff;
-                color: #1f2328;
+                text-align: center;
+                color: #e2e8f0;
+            }
+            QProgressBar::chunk {
+                background-color: #38bdf8;
+                border-radius: 4px;
+            }
+            QCheckBox, QRadioButton, QLabel {
+                background-color: transparent;
+                color: #e2e8f0;
+            }
+            QSplitter::handle { background-color: #2d3348; }
+            QToolTip {
+                background-color: #1e2230;
+                color: #e2e8f0;
+                border: 1px solid #394260;
             }
             """
         )
@@ -196,16 +265,16 @@ class MainWindow(QMainWindow):
         header = QHBoxLayout()
         title_box = QVBoxLayout()
         title_lbl = QLabel(f"<b>{__app_name__}</b>")
-        title_lbl.setStyleSheet("font-size: 18px; color: #1f2328;")
+        title_lbl.setStyleSheet("font-size: 18px; color: #f8fafc;")
         subtitle_lbl = QLabel("Upload projects & folders to GitHub via Link, API Key, Login, or Smart Recommendations")
-        subtitle_lbl.setStyleSheet("color: #59636e; font-size: 12px;")
+        subtitle_lbl.setStyleSheet("color: #94a3b8; font-size: 12px;")
         title_box.addWidget(title_lbl)
         title_box.addWidget(subtitle_lbl)
         header.addLayout(title_box, 1)
 
         self.auth_status_lbl = QLabel("Not Connected")
         self.auth_status_lbl.setStyleSheet(
-            "padding: 4px 10px; border-radius: 12px; background: #eaeef2; color: #1f2328; font-weight: 600;"
+            "padding: 4px 10px; border-radius: 12px; background: #272d42; color: #e2e8f0; border: 1px solid #394260; font-weight: 600;"
         )
         header.addWidget(self.auth_status_lbl)
 
@@ -449,7 +518,7 @@ class MainWindow(QMainWindow):
 
         self.link_status_lbl = QLabel("Paste a GitHub repository URL or pick a provided repository above.")
         self.link_status_lbl.setWordWrap(True)
-        self.link_status_lbl.setStyleSheet("color: #59636e; font-size: 12px;")
+        self.link_status_lbl.setStyleSheet("color: #94a3b8; font-size: 12px;")
         layout.addWidget(self.link_status_lbl)
         return page
 
@@ -473,7 +542,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.account_repo_combo)
 
         self.existing_repo_status = QLabel("Requires API Key or GitHub Login in Auth & Settings.")
-        self.existing_repo_status.setStyleSheet("color: #59636e; font-size: 12px;")
+        self.existing_repo_status.setStyleSheet("color: #94a3b8; font-size: 12px;")
         layout.addWidget(self.existing_repo_status)
         return page
 
@@ -606,7 +675,7 @@ class MainWindow(QMainWindow):
         pat_layout.addLayout(pat_btns)
 
         self.token_storage_lbl = QLabel("")
-        self.token_storage_lbl.setStyleSheet("color: #59636e; font-size: 12px;")
+        self.token_storage_lbl.setStyleSheet("color: #94a3b8; font-size: 12px;")
         pat_layout.addWidget(self.token_storage_lbl)
         layout.addWidget(pat_group)
 
@@ -624,7 +693,7 @@ class MainWindow(QMainWindow):
 
         self.oauth_status_lbl = QLabel("Enter a GitHub OAuth App Client ID to sign in via github.com/login/device.")
         self.oauth_status_lbl.setWordWrap(True)
-        self.oauth_status_lbl.setStyleSheet("color: #59636e; font-size: 12px;")
+        self.oauth_status_lbl.setStyleSheet("color: #94a3b8; font-size: 12px;")
         oauth_layout.addWidget(self.oauth_status_lbl)
         layout.addWidget(oauth_group)
 
@@ -650,7 +719,7 @@ class MainWindow(QMainWindow):
 
         self.sys_cred_lbl = QLabel(self._detect_system_git_summary())
         self.sys_cred_lbl.setWordWrap(True)
-        self.sys_cred_lbl.setStyleSheet("color: #59636e; font-size: 12px;")
+        self.sys_cred_lbl.setStyleSheet("color: #94a3b8; font-size: 12px;")
         sys_layout.addRow("Detected System:", self.sys_cred_lbl)
 
         save_settings_btn = QPushButton("Save Settings")
@@ -699,22 +768,22 @@ class MainWindow(QMainWindow):
         if token and self.cfg.github_username:
             self.auth_status_lbl.setText(f"Connected: @{self.cfg.github_username}")
             self.auth_status_lbl.setStyleSheet(
-                "padding: 4px 10px; border-radius: 12px; background: #dafbe1; color: #116329; font-weight: 600;"
+                "padding: 4px 10px; border-radius: 12px; background: #14332a; color: #4ade80; border: 1px solid #22c55e; font-weight: 600;"
             )
         elif token:
             self.auth_status_lbl.setText("API Key Saved")
             self.auth_status_lbl.setStyleSheet(
-                "padding: 4px 10px; border-radius: 12px; background: #ddf4ff; color: #0969da; font-weight: 600;"
+                "padding: 4px 10px; border-radius: 12px; background: #172a45; color: #7dcfff; border: 1px solid #3b82f6; font-weight: 600;"
             )
         elif self.cfg.auth_mode == "system_git":
             self.auth_status_lbl.setText("System Git / SSH Mode")
             self.auth_status_lbl.setStyleSheet(
-                "padding: 4px 10px; border-radius: 12px; background: #fff8c5; color: #9a6700; font-weight: 600;"
+                "padding: 4px 10px; border-radius: 12px; background: #362814; color: #fbbf24; border: 1px solid #f59e0b; font-weight: 600;"
             )
         else:
             self.auth_status_lbl.setText("Link Only (No API Key)")
             self.auth_status_lbl.setStyleSheet(
-                "padding: 4px 10px; border-radius: 12px; background: #eaeef2; color: #1f2328; font-weight: 600;"
+                "padding: 4px 10px; border-radius: 12px; background: #272d42; color: #e2e8f0; border: 1px solid #394260; font-weight: 600;"
             )
 
     def _refresh_source_list(self) -> None:

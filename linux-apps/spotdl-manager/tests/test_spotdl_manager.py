@@ -75,7 +75,7 @@ from spotdl_manager.runner import (  # noqa: E402
 
 class ConfigTests(unittest.TestCase):
     def test_version_and_defaults(self) -> None:
-        self.assertEqual(__version__, "1.3.0")
+        self.assertEqual(__version__, "1.3.1")
         cfg = AppConfig()
         self.assertEqual(cfg.destination_dir, DEFAULT_DESTINATION)
         self.assertEqual(cfg.destination_dir, "/media/linux/A8C09A88C09A5BFE/Music")

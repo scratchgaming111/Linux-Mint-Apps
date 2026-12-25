@@ -22,9 +22,10 @@ gsettings set org.gnome.desktop.interface monospace-font-name 'JetBrains Mono 10
 gsettings set org.gnome.desktop.interface cursor-theme 'Bibata-Modern-Ice'
 gsettings set org.x.apps.portal color-scheme 'prefer-dark' 2>/dev/null || true
 
-# --- GTK3 settings.ini (prefer dark theme everywhere) ---
-mkdir -p "$HOME/.config/gtk-3.0"
-cat << 'EOF' > "$HOME/.config/gtk-3.0/settings.ini"
+# --- GTK3 & GTK4 settings.ini (prefer dark theme everywhere) ---
+for gtk_cfg_dir in "$HOME/.config/gtk-3.0" "$HOME/.config/gtk-4.0"; do
+  mkdir -p "$gtk_cfg_dir"
+  cat << 'EOF' > "$gtk_cfg_dir/settings.ini"
 [Settings]
 gtk-theme-name=TokyoNight-Sapphire
 gtk-icon-theme-name=Tokyonight-Dark-Cyan
@@ -33,6 +34,7 @@ gtk-cursor-theme-size=24
 gtk-font-name=Inter 10
 gtk-application-prefer-dark-theme=1
 EOF
+done
 
 # --- GNOME Terminal Tokyo Night Profile ---
 if gsettings list-schemas | grep -qx 'org.gnome.Terminal.ProfilesList'; then

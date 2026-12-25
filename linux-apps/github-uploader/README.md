@@ -37,10 +37,10 @@ github-uploader --cli --create-repo --message "init"    # Create recommended rep
 ./build-deb.sh
 ```
 
-The built package is written to `dist/github-uploader_1.3.0_all.deb`.
+The built package is written to `dist/github-uploader_1.4.0_all.deb`.
 
 ## Install
 
 ```bash
-sudo apt install ./dist/github-uploader_1.3.0_all.deb
+sudo apt install ./dist/github-uploader_1.4.0_all.deb
 ```
