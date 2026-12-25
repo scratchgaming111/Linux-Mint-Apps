@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e2230"/>
+      <stop offset="100%" stop-color="#12141c"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7dcfff"/>
+      <stop offset="100%" stop-color="#7aa2f7"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="26" fill="url(#bg)" stroke="#2d3348" stroke-width="4"/>
+  <!-- Clapper / film reel accent -->
+  <rect x="26" y="34" width="76" height="60" rx="12" fill="#141722" stroke="url(#accent)" stroke-width="4"/>
+  <path d="M54 50 L82 64 L54 78 Z" fill="url(#accent)"/>
+  <circle cx="38" cy="46" r="3" fill="#7dcfff" opacity="0.7"/>
+  <circle cx="38" cy="64" r="3" fill="#7dcfff" opacity="0.7"/>
+  <circle cx="38" cy="82" r="3" fill="#7dcfff" opacity="0.7"/>
+  <circle cx="90" cy="46" r="3" fill="#7aa2f7" opacity="0.7"/>
+  <circle cx="90" cy="82" r="3" fill="#7aa2f7" opacity="0.7"/>
+</svg>

@@ -155,7 +155,7 @@ class DetailDialog(QDialog):
         # Overview
         self.desc_lbl = QLabel(str(item.get("description") or "No overview available."))
         self.desc_lbl.setWordWrap(True)
-        self.desc_lbl.setStyleSheet(f"color: {PALETTE['text_primary']}; font-size: 13px; line-height: 1.5;")
+        self.desc_lbl.setStyleSheet(f"color: {PALETTE['text_primary']}; font-size: 13px;")
         self.content.addWidget(self.desc_lbl)
 
         # Dynamic sections populated after full TMDB details fetch

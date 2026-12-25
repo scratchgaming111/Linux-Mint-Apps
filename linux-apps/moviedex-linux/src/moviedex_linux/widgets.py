@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import traceback
 from typing import Any, Callable
 
 from PyQt6.QtCore import QObject, QRunnable, QSize, Qt, QTimer, pyqtSignal

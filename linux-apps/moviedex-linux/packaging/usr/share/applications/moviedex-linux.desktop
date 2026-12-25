@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=MovieDex Linux
+GenericName=Movie & TV Discovery Player
+Comment=Native MovieDex desktop app with embedded libmpv2 playback (no localhost server)
+Exec=/usr/bin/moviedex-linux %U
+Icon=moviedex-linux
+Terminal=false
+Type=Application
+Categories=AudioVideo;Video;Player;
+MimeType=video/mp4;video/x-matroska;video/webm;video/x-msvideo;
+Keywords=movie;tv;tmdb;player;mpv;video;library;watchlist;moviedex;
+StartupNotify=true

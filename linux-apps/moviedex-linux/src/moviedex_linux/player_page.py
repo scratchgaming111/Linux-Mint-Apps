@@ -152,7 +152,7 @@ class PlayerPage(QWidget):
 
         seek_row = QHBoxLayout()
         self.pos_lbl = QLabel("00:00")
-        self.pos_lbl.setStyleSheet(f"color: {PALETTE['text_muted']}; font-variant-numeric: tabular-nums;")
+        self.pos_lbl.setStyleSheet(f"color: {PALETTE['text_muted']}; font-family: monospace;")
         self.pos_lbl.setMinimumWidth(52)
         seek_row.addWidget(self.pos_lbl)
 
@@ -163,7 +163,7 @@ class PlayerPage(QWidget):
         seek_row.addWidget(self.seek_slider, 1)
 
         self.dur_lbl = QLabel("00:00")
-        self.dur_lbl.setStyleSheet(f"color: {PALETTE['text_muted']}; font-variant-numeric: tabular-nums;")
+        self.dur_lbl.setStyleSheet(f"color: {PALETTE['text_muted']}; font-family: monospace;")
         self.dur_lbl.setMinimumWidth(52)
         self.dur_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         seek_row.addWidget(self.dur_lbl)
