@@ -45,6 +45,27 @@ Qwen 3.5's hybrid **Gated DeltaNet** architecture (only **8 of 32 layers** use f
 
 ## Quickstart
 
+### One-Command Setup & Run (`./run.sh`)
+
+```bash
+cd /home/linux/Project/linux-apps/opencode-local-uncensored
+
+# Installs llama-server if missing, downloads qwen3.5-9b-abliterated if missing,
+# starts the server at 128K q8_0, syncs OpenCode v2 config, and runs a smoke test.
+./run.sh
+
+# Or pick a different model / context:
+./run.sh qwen3.5-9b-abliterated --ctx 256k --kv-type q4_0
+./run.sh qwen3.5-4b-heretic --ctx native --set-default
+
+# Manage the server:
+./run.sh --status
+./run.sh --logs 60
+./run.sh --stop
+```
+
+### Manual Steps (`./uncensored-ai`)
+
 ```bash
 cd /home/linux/Project/linux-apps/opencode-local-uncensored
 
