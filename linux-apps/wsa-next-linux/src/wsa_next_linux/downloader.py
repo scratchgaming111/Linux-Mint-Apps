@@ -100,13 +100,13 @@ def download_resumable(
 
 
 def decompress_zst(src: Path, dst: Path) -> Path:
-    """Decompress a .zst file using the system zstd binary."""
+    """Decompress a .zst file using the system zstd binary (supports --long=31 upstream windows)."""
     zstd_bin = shutil.which("zstd")
     if not zstd_bin:
         raise RuntimeError("System 'zstd' binary not found. Install it with: sudo apt install zstd")
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_suffix(dst.suffix + ".tmp")
-    cmd = [zstd_bin, "-d", "-f", "-q", "-o", str(tmp), str(src)]
+    cmd = [zstd_bin, "-d", "-f", "-q", "--long=31", "-o", str(tmp), str(src)]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         tmp.unlink(missing_ok=True)
@@ -117,11 +117,12 @@ def decompress_zst(src: Path, dst: Path) -> Path:
 
 def extract_tar_zst(src: Path, target_dir: Path) -> None:
     tar_bin = shutil.which("tar")
-    if not tar_bin or not shutil.which("zstd"):
+    zstd_bin = shutil.which("zstd")
+    if not tar_bin or not zstd_bin:
         raise RuntimeError("Both 'tar' and 'zstd' are required to extract .tar.zst archives")
     target_dir.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
-        [tar_bin, "--zstd", "-xf", str(src), "-C", str(target_dir)],
+        [tar_bin, f"--use-compress-program={zstd_bin} -d --long=31", "-xf", str(src), "-C", str(target_dir)],
         capture_output=True,
         text=True,
     )

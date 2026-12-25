@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wsa-next-linux"
-version = "0.6.2"
+version = "0.6.3"
 description = "Cross-platform Linux edition & upgrade of wesmar/wsa-next — Android 15 subsystem manager, vsock bridges, APK desktop integration, and QEMU/KVM + Waydroid + ADB controller"
 readme = "README.md"
 license = {text = "MIT"}
