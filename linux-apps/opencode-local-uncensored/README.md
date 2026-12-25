@@ -62,6 +62,7 @@ Then open **OpenCode** and pick `Local Uncensored (llama.cpp Vulkan)` → your d
 ## Troubleshooting
 
 - **NaN / garbled output on Intel Arc Vulkan**: restart with `--safe-fp16` (sets `GGML_VK_DISABLE_F16=1`, a documented `ggml-org/llama.cpp` workaround for Intel iGPUs).
+- **Slow `<think>` pauses**: restart with `--no-think` (passes `--reasoning off` so replies start immediately).
 - **Tight RAM / slowdowns**: switch to `qwen3.5-4b-heretic` or lower context via `--ctx 8192`.
 - **Inspect server output**: `./uncensored-ai logs -n 60`.
 - **Stop server**: `./uncensored-ai stop`.

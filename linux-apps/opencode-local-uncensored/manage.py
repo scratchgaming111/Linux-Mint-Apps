@@ -388,12 +388,15 @@ def cmd_start(args: argparse.Namespace) -> int:
         "--jinja",
         "--metrics",
     ]
+    if args.no_think:
+        cmd.extend(["--reasoning", "off"])
 
     env = build_library_env(server_bin, safe_fp16=args.safe_fp16)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
 
     print(c(f"Starting llama-server with {info['name']}", BOLD + CYAN))
-    print(c(f"  Endpoint: http://{host}:{port}/v1  |  ctx={ctx}  |  ngl={args.gpu_layers}  |  kv=q8_0  |  fa=on  |  jinja=on", MUTED))
+    extras = "  |  thinking=off" if args.no_think else ""
+    print(c(f"  Endpoint: http://{host}:{port}/v1  |  ctx={ctx}  |  ngl={args.gpu_layers}  |  kv=q8_0  |  fa=on  |  jinja=on{extras}", MUTED))
     if args.safe_fp16:
         print(c("  Workaround enabled: GGML_VK_DISABLE_F16=1", WARN))
 
@@ -422,6 +425,7 @@ def cmd_start(args: argparse.Namespace) -> int:
                 "port": port,
                 "ctx": ctx,
                 "safe_fp16": args.safe_fp16,
+                "no_think": args.no_think,
                 "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
             },
             indent=2,
@@ -575,13 +579,20 @@ def cmd_test(args: argparse.Namespace) -> int:
             payload={
                 "model": model,
                 "messages": [{"role": "user", "content": "Reply with exactly the word READY."}],
+                "chat_template_kwargs": {"enable_thinking": False},
                 "temperature": 0,
-                "max_tokens": 32,
+                "max_tokens": 64,
             },
             timeout=60.0,
         )
-        content = chat["choices"][0]["message"].get("content", "").strip()
-        print(c(f"  /chat/completions OK: {content!r}", OK))
+        msg = chat["choices"][0]["message"]
+        content = (msg.get("content") or "").strip()
+        rlen = len(msg.get("reasoning_content") or "")
+        extra = f" (reasoning_chars={rlen})" if rlen else ""
+        if content:
+            print(c(f"  /chat/completions OK: {content!r}{extra}", OK))
+        else:
+            print(c(f"  /chat/completions WARN: empty content{extra}", WARN))
     except Exception as exc:
         print(c(f"  /chat/completions FAILED: {exc}", ERR))
         return 1
@@ -648,6 +659,7 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--threads", type=int, default=0, help="CPU threads (0 = profile default)")
     st.add_argument("--gpu-layers", type=int, default=99, help="Layers offloaded to Arc Vulkan GPU")
     st.add_argument("--safe-fp16", action="store_true", help="Set GGML_VK_DISABLE_F16=1 if Intel iGPU produces NaNs")
+    st.add_argument("--no-think", action="store_true", help="Pass --reasoning off for fast non-thinking responses")
     st.add_argument("--foreground", action="store_true", help="Run in foreground instead of daemonizing")
 
     sub.add_parser("stop", help="Stop background llama-server")
