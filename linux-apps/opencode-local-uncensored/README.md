@@ -64,6 +64,23 @@ cd /home/linux/Project/linux-apps/opencode-local-uncensored
 ./run.sh --stop
 ```
 
+### Desktop Control App (`.deb` Package)
+
+A PyQt6 desktop toggle app (`uncensored-ai-control`, styled in **TokyoNight-Sapphire**) lets you turn the server on/off, switch models & context windows, sync OpenCode, watch live logs, and run smoke tests — sharing the exact same engine, models, and PID state as `./run.sh`.
+
+```bash
+cd /home/linux/Project/linux-apps/opencode-local-uncensored
+
+# Rebuild .deb anytime
+./build-deb.sh
+
+# Install (adds "Uncensored AI Control" to your app menu)
+sudo apt install ./dist/uncensored-ai-control_1.0.0_all.deb
+
+# Launch from terminal (or app menu)
+uncensored-ai-control
+```
+
 ### Manual Steps (`./uncensored-ai`)
 
 ```bash
