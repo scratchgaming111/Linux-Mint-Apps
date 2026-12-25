@@ -32,6 +32,7 @@ SERVICE_CATEGORY_MAP = {
     "gdm-password": "login",
     "sddm": "login",
     "login": "login",
+    "cinnamon": "screensaver",
     "cinnamon-screensaver": "screensaver",
     "gnome-screensaver": "screensaver",
     "xscreensaver": "screensaver",

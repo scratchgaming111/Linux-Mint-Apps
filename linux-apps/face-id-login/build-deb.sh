@@ -18,6 +18,7 @@ mkdir -p "$STAGE_DIR/DEBIAN" \
          "$STAGE_DIR/usr/lib/face-id-login/face_id_login" \
          "$STAGE_DIR/usr/share/face-id-login/models" \
          "$STAGE_DIR/usr/share/pam-configs" \
+         "$STAGE_DIR/usr/lib/systemd/system/polkit-agent-helper@.service.d" \
          "$STAGE_DIR/usr/share/applications" \
          "$STAGE_DIR/usr/share/icons/hicolor/scalable/apps" \
          "$DIST_DIR"
@@ -33,6 +34,8 @@ cp "$ROOT_DIR/models/face_recognition_sface_2021dec.onnx" "$STAGE_DIR/usr/share/
 
 cp "$ROOT_DIR/packaging/etc/pam.d/face-id-login-app" "$STAGE_DIR/etc/pam.d/face-id-login-app"
 cp "$ROOT_DIR/packaging/usr/share/pam-configs/face-id-login" "$STAGE_DIR/usr/share/pam-configs/face-id-login"
+cp "$ROOT_DIR/packaging/usr/lib/systemd/system/polkit-agent-helper@.service.d/50-face-id-login.conf" \
+   "$STAGE_DIR/usr/lib/systemd/system/polkit-agent-helper@.service.d/50-face-id-login.conf"
 cp "$ROOT_DIR/packaging/usr/share/applications/face-id-login.desktop" \
    "$STAGE_DIR/usr/share/applications/face-id-login.desktop"
 cp "$ROOT_DIR/packaging/usr/share/icons/hicolor/scalable/apps/face-id-login.svg" \
@@ -84,6 +87,7 @@ chmod 0644 "$STAGE_DIR/DEBIAN/control" \
            "$STAGE_DIR/usr/lib/face-id-login/face_id_login/"*.py \
            "$STAGE_DIR/usr/share/face-id-login/models/"*.onnx \
            "$STAGE_DIR/usr/share/pam-configs/face-id-login" \
+           "$STAGE_DIR/usr/lib/systemd/system/polkit-agent-helper@.service.d/50-face-id-login.conf" \
            "$STAGE_DIR/usr/share/applications/face-id-login.desktop" \
            "$STAGE_DIR/usr/share/icons/hicolor/scalable/apps/face-id-login.svg"
 chmod 0755 "$STAGE_DIR/DEBIAN/postinst" \

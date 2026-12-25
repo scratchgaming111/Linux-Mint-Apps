@@ -46,7 +46,18 @@ def authenticate_pam_env(env: dict[str, str] | None = None) -> int:
         _log(syslog.LOG_WARNING, f"Unknown user '{pam_user}': {exc}")
         return 1
 
-    if not store.is_safe_for_pam():
+    try:
+        safe = store.is_safe_for_pam()
+    except OSError as exc:
+        _log(syslog.LOG_WARNING, f"Cannot access Face ID data for {pam_user} ({pam_service}): {exc}")
+        return 1
+    if not safe:
+        try:
+            exists = store.data_dir.exists()
+        except OSError:
+            exists = False
+        if exists:
+            _log(syslog.LOG_WARNING, f"Unsafe Face ID data permissions for {pam_user} ({pam_service}): {store.data_dir}")
         return 1
 
     config = store.load_config()

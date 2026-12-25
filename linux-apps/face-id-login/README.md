@@ -30,12 +30,12 @@ face-id-login --test                         # Run a live PAM-equivalent match t
 ./build-deb.sh
 ```
 
-The package is written to `dist/face-id-login_1.1.0_all.deb`.
+The package is written to `dist/face-id-login_1.1.1_all.deb`.
 
 ## Install
 
 ```bash
-sudo apt install ./dist/face-id-login_1.1.0_all.deb
+sudo apt install ./dist/face-id-login_1.1.1_all.deb
 ```
 
 Or open it directly in **Deb Manager**.

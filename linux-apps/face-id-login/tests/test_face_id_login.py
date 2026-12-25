@@ -130,9 +130,22 @@ class ConfigAndAuthTests(unittest.TestCase):
         self.assertFalse(is_pam_service_allowed("chfn", cfg))
         self.assertFalse(is_pam_service_allowed("sshd", cfg))
         self.assertTrue(is_pam_service_allowed("lightdm", cfg))
+        self.assertTrue(is_pam_service_allowed("cinnamon", cfg))
         self.assertTrue(is_pam_service_allowed("cinnamon-screensaver", cfg))
         self.assertTrue(is_pam_service_allowed("sudo", cfg))
         self.assertTrue(is_pam_service_allowed("polkit-1", cfg))
+
+        # Regression: PAM config must use `quiet quiet_log` so fallback does not emit errors
+        pkg_root = Path(__file__).resolve().parents[1] / "packaging"
+        pam_cfg = (pkg_root / "usr/share/pam-configs/face-id-login").read_text(encoding="utf-8")
+        self.assertIn("pam_exec.so quiet quiet_log /usr/lib/face-id-login/pam-face-auth", pam_cfg)
+        dropin = (
+            pkg_root
+            / "usr/lib/systemd/system/polkit-agent-helper@.service.d/50-face-id-login.conf"
+        ).read_text(encoding="utf-8")
+        self.assertIn("ProtectHome=read-only", dropin)
+        self.assertIn("PrivateDevices=no", dropin)
+        self.assertIn("DeviceAllow=char-video4linux rw", dropin)
 
         # PAM helper must immediately fail on SSH or app gate
         self.assertEqual(authenticate_pam_env({"PAM_TYPE": "auth", "PAM_USER": "linux", "PAM_SERVICE": "face-id-login-app"}), 1)
