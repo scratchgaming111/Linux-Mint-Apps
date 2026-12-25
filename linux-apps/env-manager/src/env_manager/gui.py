@@ -7,7 +7,7 @@ import sys
 from typing import Any, Callable
 
 from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QFont, QIcon
+from PyQt6.QtGui import QColor, QFont, QIcon
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -37,7 +37,7 @@ from PyQt6.QtWidgets import (
 
 from . import __app_name__, __version__
 from .env_io import mask_value, scan_env_files
-from .store import EnvStore, ProjectProfile
+from .store import EnvStore, ImportSummary, ProjectProfile
 from .testers import PROVIDER_LABELS, TestResult, detect_provider, test_api_key
 
 DARK_STYLESHEET = """
@@ -215,6 +215,217 @@ class KeyEditorDialog(QDialog):
         )
 
 
+def _format_import_summary(summary: ImportSummary) -> str:
+    parts: list[str] = []
+    if summary.added:
+        parts.append(f"{len(summary.added)} added")
+    if summary.updated:
+        parts.append(f"{len(summary.updated)} updated")
+    if summary.linked_globals:
+        parts.append(f"{len(summary.linked_globals)} linked from global")
+    if summary.skipped:
+        parts.append(f"{len(summary.skipped)} kept/skipped")
+    if summary.ignored_lines:
+        parts.append(f"{summary.ignored_lines} ignored line(s)")
+    headline = ", ".join(parts) if parts else "no changes"
+    details: list[str] = []
+    if summary.added:
+        details.append(f"added=[{', '.join(summary.added)}]")
+    if summary.updated:
+        details.append(f"updated=[{', '.join(summary.updated)}]")
+    if summary.linked_globals:
+        details.append(f"linked=[{', '.join(summary.linked_globals)}]")
+    return f"Paste import ({headline})" + (f": {' '.join(details)}" if details else "")
+
+
+class PasteEnvDialog(QDialog):
+    """Dialog to paste multi-line .env or .env.example text with live preview."""
+
+    _ACTION_META = {
+        "add": ("New", "#4ade80"),
+        "update": ("Update", "#fbbf24"),
+        "link-global": ("Link global", "#7dcfff"),
+        "skip-exists": ("Skip (exists)", "#94a3b8"),
+        "skip-blank": ("Keep existing", "#94a3b8"),
+    }
+
+    def __init__(
+        self,
+        store: EnvStore,
+        parent: QWidget | None = None,
+        *,
+        profile: str | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.store = store
+        self.profile = profile
+        scope = f"Profile: {profile}" if profile else "Global Vault"
+        self.setWindowTitle(f"Paste .env Text ({scope})")
+        self.resize(700, 600)
+        self.setMinimumSize(560, 460)
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        intro = QLabel(
+            f"Paste a multi-line .env or .env.example block into {scope}. "
+            "Comments (# ...), blank lines, empty KEY= slots, and export KEY=value lines are supported."
+        )
+        intro.setObjectName("Muted")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        top_bar = QHBoxLayout()
+        paste_btn = QPushButton("Paste from Clipboard")
+        paste_btn.clicked.connect(self._on_paste_clipboard)
+        clear_btn = QPushButton("Clear")
+        clear_btn.clicked.connect(self._on_clear)
+        top_bar.addWidget(paste_btn)
+        top_bar.addWidget(clear_btn)
+        top_bar.addStretch(1)
+        layout.addLayout(top_bar)
+
+        self.text_edit = QPlainTextEdit()
+        self.text_edit.setFont(QFont("Monospace", 10))
+        self.text_edit.setPlaceholderText(
+            "# Example:\n"
+            "FINNHUB_API_KEY=\n"
+            "TWELVE_DATA_API_KEY=\n"
+            "DEFAULT_WATCHLIST=AAPL,NVDA,SPY\n"
+            "POLL_INTERVAL_SECONDS=30"
+        )
+        self.text_edit.setMinimumHeight(180)
+        self.text_edit.textChanged.connect(self._refresh_preview)
+        layout.addWidget(self.text_edit, 2)
+
+        opts_row = QHBoxLayout()
+        self.overwrite_chk = QCheckBox("Overwrite existing keys")
+        self.overwrite_chk.setChecked(True)
+        self.overwrite_chk.toggled.connect(self._on_overwrite_toggled)
+        opts_row.addWidget(self.overwrite_chk)
+
+        self.preserve_blank_chk = QCheckBox("Keep existing values for blank entries")
+        self.preserve_blank_chk.setChecked(True)
+        self.preserve_blank_chk.toggled.connect(self._refresh_preview)
+        opts_row.addWidget(self.preserve_blank_chk)
+
+        self.show_vals_chk = QCheckBox("Show values in preview")
+        self.show_vals_chk.setChecked(False)
+        self.show_vals_chk.toggled.connect(self._refresh_preview)
+        opts_row.addWidget(self.show_vals_chk)
+        opts_row.addStretch(1)
+        layout.addLayout(opts_row)
+
+        self.link_globals_chk = QCheckBox("Link blank keys that already exist in Global Vault (avoid empty override)")
+        self.link_globals_chk.setChecked(True)
+        self.link_globals_chk.setVisible(bool(profile))
+        self.link_globals_chk.toggled.connect(self._refresh_preview)
+        layout.addWidget(self.link_globals_chk)
+
+        self.summary_label = QLabel("Paste .env text above to preview detected keys.")
+        self.summary_label.setObjectName("SectionTitle")
+        layout.addWidget(self.summary_label)
+
+        self.ignored_label = QLabel("")
+        self.ignored_label.setStyleSheet("color: #fbbf24; font-size: 12px;")
+        self.ignored_label.setWordWrap(True)
+        self.ignored_label.setVisible(False)
+        layout.addWidget(self.ignored_label)
+
+        self.preview_table = QTableWidget(0, 4)
+        self.preview_table.setHorizontalHeaderLabels(["Key Name", "Value", "Provider", "Action"])
+        self.preview_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.preview_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.preview_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.preview_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.preview_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.preview_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        layout.addWidget(self.preview_table, 2)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        self.import_btn = QPushButton("Import Keys")
+        self.import_btn.setObjectName("Primary")
+        self.import_btn.setEnabled(False)
+        self.import_btn.clicked.connect(self.accept)
+        buttons.addButton(self.import_btn, QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self._refresh_preview()
+
+    def _on_paste_clipboard(self) -> None:
+        cb = QApplication.clipboard()
+        if cb is not None:
+            text = cb.text()
+            if text:
+                self.text_edit.setPlainText(text)
+
+    def _on_clear(self) -> None:
+        self.text_edit.clear()
+
+    def _on_overwrite_toggled(self, checked: bool) -> None:
+        self.preserve_blank_chk.setEnabled(checked)
+        self._refresh_preview()
+
+    def import_options(self) -> dict[str, Any]:
+        return {
+            "text": self.text_edit.toPlainText(),
+            "profile": self.profile,
+            "overwrite": self.overwrite_chk.isChecked(),
+            "preserve_existing_on_blank": self.preserve_blank_chk.isChecked(),
+            "link_matching_globals": self.link_globals_chk.isChecked(),
+        }
+
+    def _refresh_preview(self) -> None:
+        opts = self.import_options()
+        plan = self.store.plan_import_text(**opts)
+        show_vals = self.show_vals_chk.isChecked()
+
+        self.preview_table.setRowCount(0)
+        actionable = 0
+        for row_data in plan.rows:
+            row = self.preview_table.rowCount()
+            self.preview_table.insertRow(row)
+            val_text = row_data.value if show_vals else mask_value(row_data.value)
+            if row_data.value == "":
+                val_text = "(empty)"
+            prov = detect_provider(row_data.key)
+            label, color = self._ACTION_META.get(row_data.action, (row_data.action, "#e2e8f0"))
+            if row_data.action == "add" and row_data.value == "":
+                label = "New (blank)"
+            if row_data.action in ("add", "update", "link-global"):
+                actionable += 1
+
+            self.preview_table.setItem(row, 0, QTableWidgetItem(row_data.key))
+            self.preview_table.setItem(row, 1, QTableWidgetItem(val_text))
+            self.preview_table.setItem(row, 2, QTableWidgetItem(PROVIDER_LABELS.get(prov, prov)))
+            act_item = QTableWidgetItem(label)
+            act_item.setForeground(QColor(color))
+            self.preview_table.setItem(row, 3, act_item)
+
+        n_keys = len(plan.rows)
+        n_comments = plan.parsed.comment_lines
+        n_ignored = len(plan.parsed.ignored_lines)
+        if not opts["text"].strip():
+            self.summary_label.setText("Paste .env text above to preview detected keys.")
+        else:
+            self.summary_label.setText(
+                f"Detected {n_keys} key(s) • {actionable} to apply • "
+                f"{n_comments} comment line(s) • {n_ignored} ignored"
+            )
+
+        if n_ignored:
+            sample = "; ".join(f"L{ln}: {txt}" for ln, txt in plan.parsed.ignored_lines[:3])
+            more = f" (+{n_ignored - 3} more)" if n_ignored > 3 else ""
+            self.ignored_label.setText(f"Ignored non-KEY=VALUE line(s): {sample}{more}")
+            self.ignored_label.setVisible(True)
+        else:
+            self.ignored_label.setVisible(False)
+
+        self.import_btn.setEnabled(actionable > 0)
+        self.import_btn.setText(f"Import {actionable} Key(s)" if actionable > 0 else "Import Keys")
+
+
 class MainWindow(QMainWindow):
     """Main desktop window for Env Manager."""
 
@@ -376,6 +587,10 @@ class MainWindow(QMainWindow):
         self.show_vals_chk.toggled.connect(self._on_toggle_show_values)
         bar.addWidget(self.show_vals_chk)
 
+        paste_btn = QPushButton("Paste .env...")
+        paste_btn.clicked.connect(self._on_paste_global_env)
+        bar.addWidget(paste_btn)
+
         imp_btn = QPushButton("Import .env...")
         imp_btn.clicked.connect(self._on_import_global_env)
         bar.addWidget(imp_btn)
@@ -484,6 +699,13 @@ class MainWindow(QMainWindow):
             self.store.delete_key(name)
             self.refresh_globals()
             self.global_status.appendPlainText(f"Deleted global key: {name}")
+
+    def _on_paste_global_env(self) -> None:
+        dlg = PasteEnvDialog(self.store, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            summary = self.store.import_env_text(**dlg.import_options())
+            self.refresh_globals()
+            self.global_status.appendPlainText(_format_import_summary(summary))
 
     def _on_import_global_env(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -600,10 +822,13 @@ class MainWindow(QMainWindow):
         ov_lbl = QLabel("Profile Override / Local Keys")
         ov_lbl.setObjectName("SectionTitle")
         ov_hdr.addWidget(ov_lbl, 1)
+        paste_ov_btn = QPushButton("Paste .env...")
+        paste_ov_btn.clicked.connect(self._on_paste_profile_env)
         add_ov_btn = QPushButton("+ Add Override")
         add_ov_btn.clicked.connect(self._on_add_override)
         del_ov_btn = QPushButton("Remove Override")
         del_ov_btn.clicked.connect(self._on_delete_override)
+        ov_hdr.addWidget(paste_ov_btn)
         ov_hdr.addWidget(add_ov_btn)
         ov_hdr.addWidget(del_ov_btn)
         cl.addLayout(ov_hdr)
@@ -712,6 +937,16 @@ class MainWindow(QMainWindow):
         prof.auto_gitignore = self.prof_gitignore_chk.isChecked()
         self.store.save()
         self.prof_status.setText(f"Saved profile '{prof.name}'.")
+
+    def _on_paste_profile_env(self) -> None:
+        if not self._current_profile:
+            QMessageBox.information(self, "No Profile Selected", "Create or select a project profile first.")
+            return
+        dlg = PasteEnvDialog(self.store, self, profile=self._current_profile)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            summary = self.store.import_env_text(**dlg.import_options())
+            self._load_current_profile_into_ui()
+            self.prof_status.setText(_format_import_summary(summary))
 
     def _on_add_override(self) -> None:
         if not self._current_profile:

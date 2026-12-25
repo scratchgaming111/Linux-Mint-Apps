@@ -74,19 +74,43 @@ def format_env_value(value: str) -> str:
     return f'"{escaped}"'
 
 
-def parse_env_text(text: str) -> dict[str, str]:
-    """Parse .env text into an ordered dict of key -> value pairs."""
+@dataclass(frozen=True)
+class ParsedEnvText:
+    """Detailed result of parsing raw .env text."""
+
+    values: dict[str, str]
+    comment_lines: int
+    ignored_lines: list[tuple[int, str]]
+
+
+def parse_env_text_detailed(text: str) -> ParsedEnvText:
+    """Parse .env text and report comment/ignored line metadata."""
     result: dict[str, str] = {}
-    for line in text.splitlines():
+    comment_lines = 0
+    ignored_lines: list[tuple[int, str]] = []
+    for line_no, line in enumerate(text.splitlines(), start=1):
         stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+        if not stripped:
+            continue
+        if stripped.startswith("#"):
+            comment_lines += 1
             continue
         match = _ASSIGN_RE.match(stripped)
         if not match:
+            ignored_lines.append((line_no, stripped))
             continue
         key, raw_val = match.group(1), match.group(2)
         result[key] = _unquote_env_value(raw_val)
-    return result
+    return ParsedEnvText(
+        values=result,
+        comment_lines=comment_lines,
+        ignored_lines=ignored_lines,
+    )
+
+
+def parse_env_text(text: str) -> dict[str, str]:
+    """Parse .env text into an ordered dict of key -> value pairs."""
+    return parse_env_text_detailed(text).values
 
 
 def parse_env_file(path: Path) -> dict[str, str]:

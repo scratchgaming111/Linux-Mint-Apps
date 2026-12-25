@@ -45,6 +45,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp.add_argument("--profile", help="Target profile (defaults to global)")
     p_imp.add_argument("--no-overwrite", action="store_true", help="Keep existing keys")
 
+    p_impt = sub.add_parser("import-text", help="Import pasted multi-line .env text from stdin")
+    p_impt.add_argument("--profile", help="Target profile (defaults to global)")
+    p_impt.add_argument("--no-overwrite", action="store_true", help="Keep existing keys")
+    p_impt.add_argument(
+        "--allow-blank-overwrite",
+        action="store_true",
+        help="Allow blank KEY= entries to overwrite existing non-empty values",
+    )
+    p_impt.add_argument(
+        "--no-link-globals",
+        action="store_true",
+        help="Do not link blank keys that exist in global vault when importing into a profile",
+    )
+
     p_prof = sub.add_parser("create-profile", help="Create or update a project profile")
     p_prof.add_argument("name")
     p_prof.add_argument("--folder", help="Linked project folder path")
@@ -103,6 +117,14 @@ def main(argv: list[str] | None = None) -> int:
         return cli.cmd_delete(store, args.key, profile=args.profile)
     if args.command == "import":
         return cli.cmd_import(store, args.path, profile=args.profile, overwrite=not args.no_overwrite)
+    if args.command == "import-text":
+        return cli.cmd_import_text(
+            store,
+            profile=args.profile,
+            overwrite=not args.no_overwrite,
+            preserve_existing_on_blank=not args.allow_blank_overwrite,
+            link_matching_globals=not args.no_link_globals,
+        )
     if args.command == "create-profile":
         return cli.cmd_create_profile(
             store,

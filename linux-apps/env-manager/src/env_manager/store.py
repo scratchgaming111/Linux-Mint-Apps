@@ -10,10 +10,11 @@ import re
 from typing import Any
 
 from .env_io import (
+    ParsedEnvText,
     atomic_write_secret_file,
     ensure_gitignore_protects_env,
     is_valid_key,
-    parse_env_file,
+    parse_env_text_detailed,
     render_env_example,
     render_env_text,
 )
@@ -190,6 +191,39 @@ class SyncResult:
     key_count: int
     gitignore_updated: bool
     message: str
+
+
+@dataclass(frozen=True)
+class ImportPreviewRow:
+    """Planned action for a single key parsed from .env text."""
+
+    key: str
+    value: str
+    action: str  # "add" | "update" | "link-global" | "skip-exists" | "skip-blank"
+
+
+@dataclass(frozen=True)
+class ImportSummary:
+    """Outcome summary for importing .env text into a vault scope."""
+
+    added: list[str]
+    updated: list[str]
+    linked_globals: list[str]
+    skipped: list[str]
+    comment_lines: int
+    ignored_lines: int
+
+    @property
+    def imported(self) -> list[str]:
+        return [*self.added, *self.updated]
+
+
+@dataclass(frozen=True)
+class ImportPlan:
+    """Dry-run plan produced before applying a bulk .env text import."""
+
+    parsed: ParsedEnvText
+    rows: list[ImportPreviewRow]
 
 
 class EnvStore:
@@ -427,25 +461,123 @@ class EnvStore:
             resolved[k] = self._lookup_secret(self._scope_for(profile), k, meta)
         return resolved
 
+    def plan_import_text(
+        self,
+        text: str,
+        *,
+        profile: str | None = None,
+        overwrite: bool = True,
+        preserve_existing_on_blank: bool = True,
+        link_matching_globals: bool = True,
+    ) -> ImportPlan:
+        """Analyze raw .env text and return the planned action for every valid key."""
+        parsed = parse_env_text_detailed(text)
+        prof = self.profiles.get(profile) if profile else None
+        rows: list[ImportPreviewRow] = []
+
+        for key, val in parsed.values.items():
+            if not is_valid_key(key):
+                continue
+            if profile:
+                exists_override = prof is not None and key in prof.override_keys
+                if exists_override:
+                    if not overwrite:
+                        action = "skip-exists"
+                    elif preserve_existing_on_blank and val == "":
+                        action = "skip-blank"
+                    else:
+                        action = "update"
+                elif val == "" and link_matching_globals and key in self.global_keys:
+                    action = "link-global"
+                else:
+                    action = "add"
+            else:
+                if key in self.global_keys:
+                    if not overwrite:
+                        action = "skip-exists"
+                    elif preserve_existing_on_blank and val == "":
+                        action = "skip-blank"
+                    else:
+                        action = "update"
+                else:
+                    action = "add"
+            rows.append(ImportPreviewRow(key=key, value=val, action=action))
+
+        return ImportPlan(parsed=parsed, rows=rows)
+
+    def import_env_text(
+        self,
+        text: str,
+        *,
+        profile: str | None = None,
+        overwrite: bool = True,
+        preserve_existing_on_blank: bool = True,
+        link_matching_globals: bool = True,
+    ) -> ImportSummary:
+        """Import key/value pairs directly from pasted or raw .env text."""
+        plan = self.plan_import_text(
+            text,
+            profile=profile,
+            overwrite=overwrite,
+            preserve_existing_on_blank=preserve_existing_on_blank,
+            link_matching_globals=link_matching_globals,
+        )
+        added: list[str] = []
+        updated: list[str] = []
+        linked_globals: list[str] = []
+        skipped: list[str] = []
+        links_changed = False
+
+        needs_profile = bool(profile) and any(r.action in ("add", "update", "link-global") for r in plan.rows)
+        prof = self.ensure_profile(profile) if needs_profile and profile else None
+
+        for row in plan.rows:
+            if row.action == "add":
+                self.set_key(row.key, row.value, profile=profile)
+                added.append(row.key)
+            elif row.action == "update":
+                self.set_key(row.key, row.value, profile=profile)
+                updated.append(row.key)
+            elif row.action == "link-global":
+                if prof is not None and not prof.include_all_globals and row.key not in prof.global_keys:
+                    prof.global_keys.append(row.key)
+                    prof.global_keys.sort()
+                    links_changed = True
+                linked_globals.append(row.key)
+            else:
+                skipped.append(row.key)
+
+        if links_changed:
+            self.save()
+
+        return ImportSummary(
+            added=added,
+            updated=updated,
+            linked_globals=linked_globals,
+            skipped=skipped,
+            comment_lines=plan.parsed.comment_lines,
+            ignored_lines=len(plan.parsed.ignored_lines),
+        )
+
     def import_env_file(
         self,
         env_path: Path,
         *,
         profile: str | None = None,
         overwrite: bool = True,
+        preserve_existing_on_blank: bool = True,
+        link_matching_globals: bool = True,
     ) -> list[str]:
         """Import key/value pairs from a .env or .env.example file."""
-        parsed = parse_env_file(env_path)
-        imported: list[str] = []
-        target_dict = self.profiles[profile].override_keys if profile and profile in self.profiles else self.global_keys
-        for key, val in parsed.items():
-            if not is_valid_key(key):
-                continue
-            if not overwrite and key in target_dict:
-                continue
-            self.set_key(key, val, profile=profile)
-            imported.append(key)
-        return imported
+        text = env_path.read_text(encoding="utf-8", errors="ignore")
+        summary = self.import_env_text(
+            text,
+            profile=profile,
+            overwrite=overwrite,
+            preserve_existing_on_blank=preserve_existing_on_blank,
+            link_matching_globals=link_matching_globals,
+        )
+        return summary.imported
 
     def sync_profile(self, name: str) -> SyncResult:
         """Render managed .env file and write or symlink it into the linked project directory."""

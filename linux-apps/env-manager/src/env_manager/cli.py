@@ -98,6 +98,45 @@ def cmd_import(store: EnvStore, env_path: str, *, profile: str | None = None, ov
     return 0
 
 
+def cmd_import_text(
+    store: EnvStore,
+    *,
+    profile: str | None = None,
+    overwrite: bool = True,
+    preserve_existing_on_blank: bool = True,
+    link_matching_globals: bool = True,
+    raw_text: str | None = None,
+) -> int:
+    if raw_text is None:
+        if sys.stdin.isatty():
+            print("Paste .env text below, then press Ctrl-D to import:")
+        raw_text = sys.stdin.read()
+    summary = store.import_env_text(
+        raw_text,
+        profile=profile,
+        overwrite=overwrite,
+        preserve_existing_on_blank=preserve_existing_on_blank,
+        link_matching_globals=link_matching_globals,
+    )
+    scope = f"profile '{profile}'" if profile else "global"
+    print(
+        f"Imported into {scope}: "
+        f"{len(summary.added)} added, {len(summary.updated)} updated, "
+        f"{len(summary.linked_globals)} linked from global, {len(summary.skipped)} kept/skipped"
+        + (f", {summary.ignored_lines} ignored line(s)" if summary.ignored_lines else "")
+        + "."
+    )
+    if summary.added:
+        print(f"  Added   : {', '.join(summary.added)}")
+    if summary.updated:
+        print(f"  Updated : {', '.join(summary.updated)}")
+    if summary.linked_globals:
+        print(f"  Linked  : {', '.join(summary.linked_globals)}")
+    if summary.skipped:
+        print(f"  Skipped : {', '.join(summary.skipped)}")
+    return 0
+
+
 def cmd_create_profile(
     store: EnvStore,
     name: str,

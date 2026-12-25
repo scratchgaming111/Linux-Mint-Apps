@@ -10,7 +10,7 @@ Centralized API key & `.env` vault desktop app (PyQt6), CLI, and Python library 
   1. **Symlinked `.env` (default)**: Links `<project>/.env` → `~/.local/share/env-manager/generated/<profile>.env` (`0600`) so updating a key updates every project immediately, while automatically adding `.env` rules to `.gitignore`.
   2. **Runtime Injection (no `.env` on disk)**: `env-manager run --profile my-app -- python3 app.py`
   3. **Shell / Python Helpers**: `eval "$(env-manager export my-app)"` or `from env_manager import load_env, get_key`.
-- **`.env` / `.env.example` Scanner & Exporter**: Scan `/home/linux/Projects` to import keys in one click, and export value-stripped `.env.example` templates safe for GitHub.
+- **`.env` / `.env.example` Paste, Scanner & Exporter**: Paste multi-line `.env` or `.env.example` blocks directly (with live preview, comment handling, blank-value protection, and global-key linking), scan `/home/linux/Projects` to import keys in one click, and export value-stripped `.env.example` templates safe for GitHub.
 
 ## CLI Usage
 
@@ -20,6 +20,7 @@ env-manager status                                  # Show vault path, keyring b
 env-manager set FINNHUB_API_KEY -                   # Store key safely (prompts without echo)
 env-manager list                                    # List keys (masked by default)
 env-manager import watch/pixel-watch-stocks/.env.example --profile pixel-watch-stocks
+env-manager import-text --profile pixel-watch-stocks # Paste multi-line .env text (Ctrl-D to finish)
 env-manager create-profile pixel-watch-stocks --folder /home/linux/Projects/watch/pixel-watch-stocks --link-mode symlink
 env-manager sync --all                              # Link/write .env and protect .gitignore
 env-manager test --all                              # Test all keys live
@@ -33,10 +34,10 @@ env-manager scan /home/linux/Projects               # Discover .env & .env.examp
 ./build-deb.sh
 ```
 
-The package is written to `dist/env-manager_1.0.0_all.deb`.
+The package is written to `dist/env-manager_1.1.0_all.deb`.
 
 ## Install
 
 ```bash
-sudo apt install ./dist/env-manager_1.0.0_all.deb
+sudo apt install ./dist/env-manager_1.1.0_all.deb
 ```

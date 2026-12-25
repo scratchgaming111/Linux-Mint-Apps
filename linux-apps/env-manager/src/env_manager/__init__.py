@@ -1,6 +1,6 @@
 """Env Manager — Centralized API key & .env manager for Linux Mint / Ubuntu."""
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 __app_name__ = "Env Manager"
 __pkg_name__ = "env-manager"
 
