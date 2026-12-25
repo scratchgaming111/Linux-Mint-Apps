@@ -1,0 +1,13 @@
+Package: uncensored-ai-control
+Version: 1.0.0
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.10), python3-pyqt6, curl
+Maintainer: linux <linux@localhost>
+Description: Toggle and manage the local uncensored llama.cpp Vulkan AI server
+ Desktop control panel styled in TokyoNight-Sapphire to turn the local
+ uncensored llama.cpp Vulkan server (OpenCode v2 provider) on or off,
+ switch models (Qwen 3.5 9B/4B, Qwen 3 8B, Qwen 2.5 Coder 7B), tune
+ context window (up to 256K native) and KV cache quantization (q8_0/q4_0),
+ monitor RAM and live server logs, and run health/tool-calling checks.

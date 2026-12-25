@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Uncensored AI Control
+GenericName=Local LLM Server Toggle
+Comment=Turn the local uncensored llama.cpp Vulkan AI server on or off and manage context & models
+Exec=/usr/bin/uncensored-ai-control
+Icon=uncensored-ai-control
+Terminal=false
+Type=Application
+Categories=Development;Utility;
+Keywords=ai;llm;llama;opencode;uncensored;vulkan;server;qwen;
+StartupNotify=true
