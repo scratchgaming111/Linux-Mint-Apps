@@ -17,8 +17,9 @@ from .git_engine import (
     build_preview_commands,
     execute_upload,
 )
-from .github_api import GitHubApiError, GitHubClient
+from .github_api import GitHubApiError, GitHubClient, parse_github_link
 from .recommender import recommend_repo_setup
+from .releases import sync_new_version_releases
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -77,16 +78,29 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Create the target repository on GitHub using recommendations before pushing.",
     )
+    parser.add_argument(
+        "--sync-releases",
+        action="store_true",
+        help="Create GitHub Releases and upload built dist/*.deb packages for any new versions.",
+    )
+    parser.add_argument(
+        "--no-releases",
+        action="store_true",
+        help="Skip automatic GitHub Release uploads during --cli upload.",
+    )
     return parser
 
 
 def _print_status(cfg_mgr: ConfigManager) -> int:
     cfg = cfg_mgr.config
-    token = cfg_mgr.get_token()
+    token, source = cfg_mgr.resolve_token()
     backend = "libsecret keyring" if cfg_mgr.secrets.keyring_available else "local config (0600)"
     print(f"GitHub Uploader v{__version__}")
     print(f"Config Path   : {cfg_mgr.config_path}")
-    print(f"Auth Mode     : {cfg.auth_mode} | Token: {'saved' if token else 'none'} ({backend})")
+    print(
+        f"Auth Mode     : {cfg.auth_mode} | Token: {'active' if token else 'none'} "
+        f"(source={source}, fallback_backend={backend})"
+    )
     if cfg.github_username:
         print(f"GitHub User   : @{cfg.github_username} (noreply: {cfg.github_noreply_email or 'unknown'})")
     print(f"Git Identity  : {cfg.git_user_name or '(unset)'} <{cfg.git_user_email or '(unset)'}>")
@@ -143,6 +157,27 @@ def _run_cli(args: argparse.Namespace, cfg_mgr: ConfigManager | None = None) -> 
         for warn in rec.warnings:
             print(f"  ! {warn}")
         return 0
+
+    if args.sync_releases:
+        target_url = args.repo or cfg.selected_repo_url
+        if not token:
+            print("Error: --sync-releases requires GITHUB_TOKEN or a saved API token.", file=sys.stderr)
+            return 1
+        try:
+            parsed = parse_github_link(target_url)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        rel_summary = sync_new_version_releases(
+            GitHubClient(token=token),
+            parsed.owner,
+            parsed.repo,
+            folders,
+            target_branch=args.branch or cfg.default_branch,
+            dry_run=bool(args.dry_run),
+            log=print,
+        )
+        return 0 if rel_summary.ok else 1
 
     target_url = args.repo or cfg.selected_repo_url
     if args.create_repo and not args.dry_run:
@@ -203,13 +238,36 @@ def _run_cli(args: argparse.Namespace, cfg_mgr: ConfigManager | None = None) -> 
         return 1
 
     print(res.message)
+    if res.success and token and cfg.auto_upload_releases and not args.no_releases:
+        try:
+            parsed = parse_github_link(target_url)
+            rel_summary = sync_new_version_releases(
+                GitHubClient(token=token),
+                parsed.owner,
+                parsed.repo,
+                folders,
+                target_branch=req.branch,
+                log=print,
+            )
+            if not rel_summary.ok:
+                print(f"Warning: {rel_summary.format_summary()}", file=sys.stderr)
+        except ValueError:
+            pass
     return 0 if res.success else 1
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
-    if args.cli or args.recommend or args.dry_run or args.status or args.list_repos or args.create_repo:
+    if (
+        args.cli
+        or args.recommend
+        or args.dry_run
+        or args.status
+        or args.list_repos
+        or args.create_repo
+        or args.sync_releases
+    ):
         return _run_cli(args)
 
     from .ui import run_gui

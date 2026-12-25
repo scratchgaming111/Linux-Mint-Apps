@@ -46,6 +46,7 @@ DEB_PROJECTS=(
   linux-apps/agy-autopilot
   linux-apps/battery-manager
   linux-apps/deb-manager
+  linux-apps/env-manager
   linux-apps/face-id-login
   linux-apps/github-uploader
   linux-apps/mint-driver

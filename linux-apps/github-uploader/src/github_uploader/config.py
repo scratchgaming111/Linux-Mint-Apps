@@ -24,6 +24,33 @@ DEFAULT_PROVIDED_REPOS: list[dict[str, str]] = [
 
 KEYRING_SCHEMA_NAME = "com.github.uploader.token"
 KEYRING_ACCOUNT_KEY = "github_pat"
+GITHUB_TOKEN_ENV_NAME = "GITHUB_TOKEN"
+ENV_MANAGER_PROFILE_NAME = "github-uploader"
+
+
+def _lookup_env_manager_token(key_name: str = GITHUB_TOKEN_ENV_NAME) -> str:
+    """Look up GITHUB_TOKEN from Env Manager vault if installed or present nearby."""
+    import sys
+
+    for candidate in (
+        "/usr/lib/env-manager",
+        str(Path(__file__).resolve().parents[3] / "env-manager" / "src"),
+    ):
+        if Path(candidate).is_dir() and candidate not in sys.path:
+            sys.path.append(candidate)
+
+    try:
+        from env_manager.store import EnvStore
+
+        store = EnvStore()
+        # Prefer a dedicated 'github-uploader' profile override if defined, else global vault.
+        if ENV_MANAGER_PROFILE_NAME in store.profiles:
+            val = store.get_key(key_name, profile=ENV_MANAGER_PROFILE_NAME).strip()
+            if val:
+                return val
+        return store.get_key(key_name).strip()
+    except Exception:
+        return ""
 
 
 def default_config_path() -> Path:
@@ -150,6 +177,7 @@ class AppConfig:
     auto_create_readme: bool = True
     auto_apply_gitignore: bool = True
     exclude_env_files: bool = True
+    auto_upload_releases: bool = True
     token_fallback: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -188,6 +216,7 @@ class AppConfig:
             auto_create_readme=bool(data.get("auto_create_readme", True)),
             auto_apply_gitignore=bool(data.get("auto_apply_gitignore", True)),
             exclude_env_files=bool(data.get("exclude_env_files", True)),
+            auto_upload_releases=bool(data.get("auto_upload_releases", True)),
             token_fallback=str(data.get("token_fallback", "")),
         )
 
@@ -199,9 +228,11 @@ class ConfigManager:
         self,
         config_path: Path | None = None,
         allow_keyring: bool = True,
+        allow_external_env: bool = True,
     ) -> None:
         self.config_path = config_path or default_config_path()
         self.secrets = SecretBackend(allow_keyring=allow_keyring)
+        self.allow_external_env = allow_external_env
         self.config = self.load()
 
     def load(self) -> AppConfig:
@@ -237,9 +268,30 @@ class ConfigManager:
                 pass
             raise
 
+    def resolve_token(self) -> tuple[str, str]:
+        """Return (token, source) preferring GITHUB_TOKEN from env, then Env Manager, then local vault."""
+        if self.allow_external_env:
+            env_tok = os.environ.get(GITHUB_TOKEN_ENV_NAME, "").strip()
+            if env_tok:
+                return env_tok, f"env:{GITHUB_TOKEN_ENV_NAME}"
+            vault_tok = _lookup_env_manager_token(GITHUB_TOKEN_ENV_NAME)
+            if vault_tok:
+                return vault_tok, f"env-manager:{GITHUB_TOKEN_ENV_NAME}"
+
+        kr_tok = self.secrets.get_token("")
+        if kr_tok:
+            return kr_tok, "keyring"
+        if self.config.token_fallback:
+            return self.config.token_fallback, "config"
+        return "", "none"
+
+    def token_source(self) -> str:
+        """Return source label for the active GitHub token."""
+        return self.resolve_token()[1]
+
     def get_token(self) -> str:
-        """Return active GitHub token from keyring or local fallback."""
-        return self.secrets.get_token(self.config.token_fallback)
+        """Return active GitHub token from GITHUB_TOKEN env, Env Manager, keyring, or local fallback."""
+        return self.resolve_token()[0]
 
     def set_token(self, token: str) -> str:
         """Save token to keyring if possible, else secure local config. Returns storage target."""

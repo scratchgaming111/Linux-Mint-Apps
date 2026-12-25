@@ -1,6 +1,6 @@
 # Linux-Mint-Apps
 
-Collection of 18 projects in `/home/linux/Projects`, organized into 4 category folders.
+Collection of 19 projects in `/home/linux/Projects`, organized into 4 category folders.
 
 ## Included Projects
 
@@ -8,6 +8,7 @@ Collection of 18 projects in `/home/linux/Projects`, organized into 4 category f
 - **agy-autopilot** — Password-gated launcher for Antigravity CLI (auto-permissions)
 - **battery-manager** — Native Linux GTK 3 desktop app, CLI, and daemon for laptop battery health and hardware charge thresholds
 - **deb-manager** — System-wide software updater (APT, Flatpak, Snap, Firmware) and local `.deb` package manager
+- **env-manager** — Centralized API key & `.env` vault (PyQt6 GUI, CLI, live API key tester, symlink/runtime injection)
 - **face-id-login** — Local Face ID login authentication and manager for Linux Mint / Ubuntu
 - **github-uploader** — Native GitHub project uploader, repository creator, and setup assistant
 - **script-runner** — Drag-and-drop runner for `.deb`, `.sh`, `.run`, and Linux scripts with on-demand admin mode

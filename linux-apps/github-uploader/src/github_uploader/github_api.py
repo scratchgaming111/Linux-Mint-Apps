@@ -92,6 +92,19 @@ class DeviceFlowChallenge:
     interval: int
 
 
+@dataclass
+class ReleaseInfo:
+    """Metadata for a GitHub Release and its uploaded asset filenames."""
+
+    id: int
+    tag_name: str
+    name: str
+    html_url: str
+    upload_url: str
+    asset_names: list[str]
+
+
+
 def parse_github_link(raw_link: str) -> ParsedGitHubRepo:
     """Parse HTTPS, SSH, or owner/repo GitHub references into normalized URLs."""
     cleaned = raw_link.strip()
@@ -378,6 +391,105 @@ class GitHubClient:
         if err in ("expired_token", "access_denied"):
             raise GitHubApiError(data.get("error_description") or err)
         raise GitHubApiError(data.get("error_description") or err or "Unknown OAuth response")
+
+    def list_releases(self, owner: str, repo: str, limit: int = 100) -> list[ReleaseInfo]:
+        """List releases on a repository (paginated)."""
+        remaining = max(int(limit), 1)
+        results: list[ReleaseInfo] = []
+        page = 1
+        while remaining > 0:
+            per_page = min(remaining, 100)
+            resp = self._request(
+                "GET",
+                f"/repos/{quote(owner)}/{quote(repo)}/releases",
+                params={"per_page": per_page, "page": page},
+            )
+            items = resp.json()
+            if not isinstance(items, list) or not items:
+                break
+            results.extend(self._release_from_json(item) for item in items if isinstance(item, dict))
+            if len(items) < per_page:
+                break
+            remaining -= len(items)
+            page += 1
+        return results
+
+    def create_release(
+        self,
+        owner: str,
+        repo: str,
+        *,
+        tag_name: str,
+        name: str,
+        body: str = "",
+        target_commitish: str = "main",
+        prerelease: bool = False,
+    ) -> ReleaseInfo:
+        """Create a new GitHub Release."""
+        if not self.token:
+            raise GitHubApiError("API key / GITHUB_TOKEN required to create releases.", status_code=401)
+        payload = {
+            "tag_name": tag_name,
+            "name": name,
+            "body": body,
+            "target_commitish": target_commitish,
+            "draft": False,
+            "prerelease": prerelease,
+        }
+        resp = self._request("POST", f"/repos/{quote(owner)}/{quote(repo)}/releases", json_body=payload)
+        return self._release_from_json(resp.json())
+
+    def upload_release_asset(
+        self,
+        release: ReleaseInfo,
+        file_path: Any,
+        *,
+        content_type: str = "application/vnd.debian.binary-package",
+        timeout: float = 300.0,
+    ) -> str:
+        """Upload a local binary file as an asset on an existing GitHub Release."""
+        from pathlib import Path
+
+        if not self.token:
+            raise GitHubApiError("API key / GITHUB_TOKEN required to upload release assets.", status_code=401)
+        path = Path(file_path)
+        if not path.is_file():
+            raise GitHubApiError(f"Release asset file not found: {path}")
+
+        base_upload = release.upload_url.split("{", 1)[0]
+        url = f"{base_upload}?name={quote(path.name)}"
+        headers = self._headers({"Content-Type": content_type})
+        try:
+            with path.open("rb") as handle:
+                resp = self.session.post(url, headers=headers, data=handle, timeout=timeout)
+        except requests.RequestException as exc:
+            raise GitHubApiError(f"Failed to upload asset {path.name}: {exc}") from exc
+
+        if resp.status_code >= 400:
+            detail = ""
+            try:
+                payload = resp.json()
+                detail = str(payload.get("message") or "")
+            except Exception:
+                detail = (resp.text or "")[:200]
+            raise GitHubApiError(
+                f"GitHub asset upload error ({resp.status_code}) for {path.name}: {detail or resp.reason}",
+                status_code=resp.status_code,
+            )
+        return path.name
+
+    @staticmethod
+    def _release_from_json(data: dict[str, Any]) -> ReleaseInfo:
+        assets = data.get("assets") or []
+        asset_names = [str(a.get("name", "")) for a in assets if isinstance(a, dict) and a.get("name")]
+        return ReleaseInfo(
+            id=int(data.get("id") or 0),
+            tag_name=str(data.get("tag_name", "")),
+            name=str(data.get("name") or data.get("tag_name", "")),
+            html_url=str(data.get("html_url", "")),
+            upload_url=str(data.get("upload_url", "")),
+            asset_names=asset_names,
+        )
 
     @staticmethod
     def _repo_from_json(data: dict[str, Any]) -> RepoInfo:

@@ -37,8 +37,14 @@ from github_uploader.git_engine import (
 from github_uploader.github_api import (
     GitHubApiError,
     GitHubClient,
+    ReleaseInfo,
     parse_github_link,
     sanitize_repo_name,
+)
+from github_uploader.releases import (
+    discover_deb_releases,
+    parse_deb_filename,
+    sync_new_version_releases,
 )
 from github_uploader.recommender import (
     ENV_GUIDE_FILENAME,
@@ -81,7 +87,7 @@ class TestConfigManager(unittest.TestCase):
     def test_token_fallback_saves_0600_and_redacts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "config.json"
-            mgr = ConfigManager(config_path=cfg_path, allow_keyring=False)
+            mgr = ConfigManager(config_path=cfg_path, allow_keyring=False, allow_external_env=False)
             storage = mgr.set_token("ghp_superSecret123456789")
             self.assertEqual(storage, "config")
             self.assertEqual(mgr.get_token(), "ghp_superSecret123456789")
@@ -99,11 +105,33 @@ class TestConfigManager(unittest.TestCase):
 
     def test_saved_repos_add_and_remove(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            mgr = ConfigManager(config_path=Path(tmp) / "config.json", allow_keyring=False)
+            mgr = ConfigManager(config_path=Path(tmp) / "config.json", allow_keyring=False, allow_external_env=False)
             mgr.add_saved_repo(SavedRepo(name="demo", owner="u", url="https://github.com/u/demo.git"))
             self.assertEqual(len(mgr.config.saved_repos), 2)
             self.assertTrue(mgr.remove_saved_repo("https://github.com/u/demo.git"))
             self.assertEqual(len(mgr.config.saved_repos), 1)
+
+    def test_github_token_priority_env_then_env_manager_then_fallback(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            mgr = ConfigManager(config_path=cfg_path, allow_keyring=False, allow_external_env=True)
+            mgr.set_token("ghp_localFallback123")
+
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("GITHUB_TOKEN", None)
+                with patch("github_uploader.config._lookup_env_manager_token", return_value=""):
+                    tok, src = mgr.resolve_token()
+                    self.assertEqual((tok, src), ("ghp_localFallback123", "config"))
+
+                with patch("github_uploader.config._lookup_env_manager_token", return_value="ghp_fromEnvManager456"):
+                    tok, src = mgr.resolve_token()
+                    self.assertEqual((tok, src), ("ghp_fromEnvManager456", "env-manager:GITHUB_TOKEN"))
+
+                with patch.dict(os.environ, {"GITHUB_TOKEN": "ghp_fromProcessEnv789"}):
+                    tok, src = mgr.resolve_token()
+                    self.assertEqual((tok, src), ("ghp_fromProcessEnv789", "env:GITHUB_TOKEN"))
 
 
 class TestGitHubApiAndLinks(unittest.TestCase):
@@ -847,6 +875,63 @@ class TestGuiOffscreen(unittest.TestCase):
             app.exec()
             self.assertEqual(win._threads, [])
         app.processEvents()
+
+
+class TestReleaseSync(unittest.TestCase):
+    def test_parse_discover_and_sync_releases_mocked(self) -> None:
+        self.assertEqual(parse_deb_filename("deb-manager_1.5.0_all.deb"), ("deb-manager", "1.5.0", "all"))
+        self.assertEqual(parse_deb_filename("spotdl-manager_1.3.0_amd64.deb"), ("spotdl-manager", "1.3.0", "amd64"))
+        self.assertIsNone(parse_deb_filename("random.txt"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p1_dist = root / "deb-manager" / "dist"
+            p1_dist.mkdir(parents=True)
+            deb1 = p1_dist / "deb-manager_1.5.0_all.deb"
+            deb1.write_bytes(b"deb1")
+
+            p2_dist = root / "env-manager" / "dist"
+            p2_dist.mkdir(parents=True)
+            deb2 = p2_dist / "env-manager_1.0.0_all.deb"
+            deb2.write_bytes(b"deb2")
+
+            discovered = discover_deb_releases([root])
+            self.assertEqual([d.tag_name for d in discovered], ["deb-manager-v1.5.0", "env-manager-v1.0.0"])
+
+            client = MagicMock(spec=GitHubClient)
+            # deb-manager-v1.5.0 already published with asset; env-manager-v1.0.0 is new
+            client.list_releases.return_value = [
+                ReleaseInfo(
+                    id=1,
+                    tag_name="deb-manager-v1.5.0",
+                    name="deb-manager v1.5.0",
+                    html_url="https://github.com/u/r/releases/tag/deb-manager-v1.5.0",
+                    upload_url="https://uploads.github.com/repos/u/r/releases/1/assets{?name,label}",
+                    asset_names=["deb-manager_1.5.0_all.deb"],
+                )
+            ]
+            client.create_release.return_value = ReleaseInfo(
+                id=2,
+                tag_name="env-manager-v1.0.0",
+                name="env-manager v1.0.0",
+                html_url="https://github.com/u/r/releases/tag/env-manager-v1.0.0",
+                upload_url="https://uploads.github.com/repos/u/r/releases/2/assets{?name,label}",
+                asset_names=[],
+            )
+            client.upload_release_asset.return_value = "env-manager_1.0.0_all.deb"
+
+            dry = sync_new_version_releases(client, "u", "r", [root], dry_run=True)
+            self.assertEqual(dry.skipped_tags, ["deb-manager-v1.5.0"])
+            self.assertEqual(dry.created_releases, ["env-manager-v1.0.0"])
+            client.create_release.assert_not_called()
+
+            summary = sync_new_version_releases(client, "u", "r", [root], dry_run=False)
+            self.assertTrue(summary.ok)
+            self.assertEqual(summary.skipped_tags, ["deb-manager-v1.5.0"])
+            self.assertEqual(summary.created_releases, ["env-manager-v1.0.0"])
+            self.assertEqual(summary.uploaded_assets, ["env-manager_1.0.0_all.deb"])
+            client.create_release.assert_called_once()
+            client.upload_release_asset.assert_called_once()
 
 
 if __name__ == "__main__":

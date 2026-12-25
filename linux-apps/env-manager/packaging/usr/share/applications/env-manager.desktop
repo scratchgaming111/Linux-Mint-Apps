@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Env Manager
+GenericName=API Key & .env Manager
+Comment=Store, sync, inject, and live-test API keys and .env files across projects
+Exec=/usr/bin/env-manager
+Icon=env-manager
+Terminal=false
+Type=Application
+Categories=Projects;
+Keywords=env;dotenv;api;apikey;secrets;keyring;vault;projects;
+StartupNotify=true

@@ -59,6 +59,7 @@ from .github_api import (
     parse_github_link,
 )
 from .recommender import FolderSummary, inspect_folder, recommend_repo_setup
+from .releases import sync_new_version_releases
 
 
 class WorkerTask(QObject):
@@ -355,8 +356,14 @@ class MainWindow(QMainWindow):
         self.chk_include_deb = QCheckBox("Include .deb packages")
         self.chk_include_deb.setChecked(self.cfg.include_deb_files)
         self.chk_pull_rebase = QCheckBox("Pull --rebase if remote exists")
+        self.chk_auto_releases = QCheckBox("Auto-upload new .deb versions to Releases")
+        self.chk_auto_releases.setChecked(self.cfg.auto_upload_releases)
+        self.chk_auto_releases.setToolTip(
+            "Automatically create GitHub Releases and attach dist/*.deb packages for any new project versions."
+        )
         opts_row2.addWidget(self.chk_include_deb)
         opts_row2.addWidget(self.chk_pull_rebase)
+        opts_row2.addWidget(self.chk_auto_releases)
         opts_row2.addStretch(1)
         setup_layout.addLayout(opts_row2)
 
@@ -378,6 +385,9 @@ class MainWindow(QMainWindow):
         action_row = QHBoxLayout()
         self.dry_run_btn = QPushButton("Dry Run")
         self.dry_run_btn.clicked.connect(lambda: self._start_upload(dry_run=True))
+        self.sync_releases_btn = QPushButton("Publish Releases")
+        self.sync_releases_btn.setToolTip("Check dist/*.deb files and publish any new versions as GitHub Releases")
+        self.sync_releases_btn.clicked.connect(self._on_publish_releases)
         self.upload_btn = QPushButton("Upload & Push to GitHub")
         self.upload_btn.setObjectName("primaryBtn")
         self.upload_btn.clicked.connect(lambda: self._start_upload(dry_run=False))
@@ -385,6 +395,7 @@ class MainWindow(QMainWindow):
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self._on_cancel_upload)
         action_row.addWidget(self.dry_run_btn)
+        action_row.addWidget(self.sync_releases_btn)
         action_row.addWidget(self.upload_btn, 1)
         action_row.addWidget(self.cancel_btn)
         setup_layout.addLayout(action_row)
@@ -672,11 +683,14 @@ class MainWindow(QMainWindow):
         self._refresh_project_tree()
         self._refresh_saved_repos_widgets()
         self.repo_link_edit.setText(self.cfg.selected_repo_url)
-        token = self.cfg_mgr.get_token()
+        token, source = self.cfg_mgr.resolve_token()
         if token:
             self.token_edit.setText(token)
         storage_mode = "System Keyring (libsecret)" if self.cfg_mgr.secrets.keyring_available else "Local config (0600)"
-        self.token_storage_lbl.setText(f"Token storage backend: {storage_mode}")
+        if source in ("env:GITHUB_TOKEN", "env-manager:GITHUB_TOKEN"):
+            self.token_storage_lbl.setText(f"Active token source: {source} (fallback backend: {storage_mode})")
+        else:
+            self.token_storage_lbl.setText(f"Token storage backend: {storage_mode} (also reads GITHUB_TOKEN from env / Env Manager)")
         self._update_auth_badge()
         self._update_command_preview()
 
@@ -1185,6 +1199,7 @@ class MainWindow(QMainWindow):
         self.cfg.auto_create_readme = self.chk_readme.isChecked()
         self.cfg.auto_apply_gitignore = self.chk_gitignore.isChecked()
         self.cfg.exclude_env_files = self.chk_exclude_env.isChecked()
+        self.cfg.auto_upload_releases = self.chk_auto_releases.isChecked()
         self.cfg_mgr.save()
 
         self._cancel_event = threading.Event()
@@ -1195,9 +1210,78 @@ class MainWindow(QMainWindow):
         self._append_log("=" * 50)
 
         def task(emit: Callable[[str], None]) -> Any:
-            return execute_upload(request, log=emit, cancel_event=self._cancel_event)
+            result = execute_upload(request, log=emit, cancel_event=self._cancel_event)
+            if result.success and not dry_run and token and self.chk_auto_releases.isChecked():
+                try:
+                    parsed = parse_github_link(target_url)
+                    emit("Checking for new project .deb versions to publish as GitHub Releases...")
+                    rel_summary = sync_new_version_releases(
+                        GitHubClient(token=token),
+                        parsed.owner,
+                        parsed.repo,
+                        paths,
+                        target_branch=request.branch,
+                        log=emit,
+                    )
+                    if rel_summary.created_releases or rel_summary.uploaded_assets:
+                        result.message += f"\n{rel_summary.format_summary()}"
+                except ValueError:
+                    pass
+            return result
 
         self._run_upload_task(task, branch=request.branch, dry_run=dry_run)
+
+    def _on_publish_releases(self) -> None:
+        paths = self.get_selected_upload_paths()
+        if not paths:
+            QMessageBox.warning(self, "No Folders Selected", "Select at least one project or folder to scan.")
+            return
+        token = self.cfg_mgr.get_token()
+        if not token:
+            QMessageBox.warning(
+                self,
+                "GITHUB_TOKEN Needed",
+                "Set GITHUB_TOKEN in Env Manager or Auth & Settings before publishing GitHub Releases.",
+            )
+            return
+        target_url = self._current_target_url()
+        try:
+            parsed = parse_github_link(target_url)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Invalid Target Link", str(exc))
+            return
+
+        branch = self.branch_edit.text().strip() or "main"
+        self.sync_releases_btn.setEnabled(False)
+        self.progress_bar.setRange(0, 0)
+        self._append_log(f"Scanning {len(paths)} folder(s) for new .deb releases -> {parsed.full_name}...")
+
+        def task(emit: Callable[[str], None]) -> Any:
+            return sync_new_version_releases(
+                GitHubClient(token=token),
+                parsed.owner,
+                parsed.repo,
+                paths,
+                target_branch=branch,
+                log=emit,
+            )
+
+        def done(summary: Any) -> None:
+            self.sync_releases_btn.setEnabled(True)
+            self.progress_bar.setRange(0, 100)
+            self.progress_bar.setValue(100)
+            msg = summary.format_summary()
+            self._append_log(msg)
+            QMessageBox.information(self, "Releases Sync Complete", msg)
+
+        def fail(err: str) -> None:
+            self.sync_releases_btn.setEnabled(True)
+            self.progress_bar.setRange(0, 100)
+            self.progress_bar.setValue(0)
+            self._append_log(f"Releases sync failed: {err}")
+            QMessageBox.critical(self, "Releases Sync Failed", err)
+
+        self._run_background(task, done, fail)
 
     def _run_upload_task(
         self,
@@ -1465,9 +1549,15 @@ class MainWindow(QMainWindow):
         self.cfg.github_user_id = 0
         self.cfg.github_noreply_email = ""
         self.cfg_mgr.save()
-        self.token_edit.clear()
+        remaining_tok, remaining_src = self.cfg_mgr.resolve_token()
+        self.token_edit.setText(remaining_tok)
         self._update_auth_badge()
-        self.token_storage_lbl.setText("Saved token cleared.")
+        if remaining_tok:
+            self.token_storage_lbl.setText(
+                f"Local token cleared; still using {remaining_src}."
+            )
+        else:
+            self.token_storage_lbl.setText("Saved token cleared.")
 
     def _on_start_oauth_device_flow(self) -> None:
         client_id = self.oauth_client_edit.text().strip()

@@ -1,0 +1,15 @@
+Package: env-manager
+Version: 1.0.0
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.10), python3-pyqt6, python3-requests
+Recommends: gir1.2-secret-1, python3-gi
+Maintainer: linux <linux@localhost>
+Description: Centralized API key and .env manager for Linux projects
+ Store shared and per-project API keys in GNOME Keyring (libsecret) or a
+ 0600 local vault, test keys live against 11+ providers (GitHub, Finnhub,
+ Twelve Data, Alpha Vantage, FMP, Polygon, Tiingo, Marketstack, OpenAI,
+ Anthropic, Google Gemini) or custom URLs, symlink/sync .env files into
+ projects with automatic .gitignore protection, or inject keys at runtime
+ via `env-manager run`.
