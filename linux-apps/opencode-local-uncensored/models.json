@@ -1,0 +1,92 @@
+{
+  "engine": {
+    "repo": "ggml-org/llama.cpp",
+    "default_tag": "b13712",
+    "asset_suffix": "bin-ubuntu-vulkan-x64.tar.gz",
+    "fallback_asset_url": "https://github.com/ggml-org/llama.cpp/releases/download/b13712/llama-b13712-bin-ubuntu-vulkan-x64.tar.gz"
+  },
+  "hardware_profile": {
+    "name": "Intel Core Ultra 7 256V (Lunar Lake) / Arc 130V-140V / 15 GiB LPDDR5x",
+    "max_recommended_model_gb": 7.0,
+    "default_ctx": 16384,
+    "safe_max_ctx": 32768,
+    "default_threads": 6
+  },
+  "models": {
+    "qwen3.5-9b-abliterated": {
+      "name": "Qwen 3.5 9B Abliterated (i1-Q4_K_M)",
+      "recommended_tag": "best-overall",
+      "repo": "mradermacher/Huihui-Qwen3.5-9B-abliterated-i1-GGUF",
+      "source_model": "huihui-ai/Huihui-Qwen3.5-9B-abliterated",
+      "filename": "Huihui-Qwen3.5-9B-abliterated.i1-Q4_K_M.gguf",
+      "url": "https://huggingface.co/mradermacher/Huihui-Qwen3.5-9B-abliterated-i1-GGUF/resolve/main/Huihui-Qwen3.5-9B-abliterated.i1-Q4_K_M.gguf",
+      "size_gb": 5.63,
+      "ram_estimate_gb": 7.8,
+      "default_ctx": 16384,
+      "max_output": 4096,
+      "tools": true,
+      "reasoning": true,
+      "notes": "Best all-around balance of coding quality, uncensored compliance, and tool calling inside 15 GiB unified RAM."
+    },
+    "qwen3.5-9b-heretic": {
+      "name": "DeepSeek-V4-Pro Qwen 3.5 9B Heretic (i1-Q4_K_M)",
+      "recommended_tag": "best-reasoning",
+      "repo": "mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic-i1-GGUF",
+      "source_model": "p-e-w/heretic (automated abliteration)",
+      "filename": "DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.i1-Q4_K_M.gguf",
+      "url": "https://huggingface.co/mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic-i1-GGUF/resolve/main/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.i1-Q4_K_M.gguf",
+      "size_gb": 5.78,
+      "ram_estimate_gb": 8.0,
+      "default_ctx": 16384,
+      "max_output": 4096,
+      "tools": true,
+      "reasoning": true,
+      "notes": "Distilled reasoning + Heretic directional ablation for low KL divergence and strong complex problem solving."
+    },
+    "qwen3.5-4b-heretic": {
+      "name": "DeepSeek-V4-Pro Qwen 3.5 4B Heretic (i1-Q4_K_M)",
+      "recommended_tag": "fastest",
+      "repo": "mradermacher/DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic-i1-GGUF",
+      "source_model": "p-e-w/heretic (automated abliteration)",
+      "filename": "DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic.i1-Q4_K_M.gguf",
+      "url": "https://huggingface.co/mradermacher/DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic-i1-GGUF/resolve/main/DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic.i1-Q4_K_M.gguf",
+      "size_gb": 2.78,
+      "ram_estimate_gb": 4.8,
+      "default_ctx": 32768,
+      "max_output": 4096,
+      "tools": true,
+      "reasoning": true,
+      "notes": "Fastest token generation on Lunar Lake iGPU; leaves 10+ GiB RAM free for browsers, Docker, or IDEs."
+    },
+    "qwen2.5-coder-7b-abliterated": {
+      "name": "Qwen 2.5 Coder 7B Instruct Abliterated (Q4_K_M)",
+      "recommended_tag": "code-specialist",
+      "repo": "bartowski/Qwen2.5-Coder-7B-Instruct-abliterated-GGUF",
+      "source_model": "huihui-ai/Qwen2.5-Coder-7B-Instruct-abliterated",
+      "filename": "Qwen2.5-Coder-7B-Instruct-abliterated-Q4_K_M.gguf",
+      "url": "https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-abliterated-GGUF/resolve/main/Qwen2.5-Coder-7B-Instruct-abliterated-Q4_K_M.gguf",
+      "size_gb": 4.68,
+      "ram_estimate_gb": 6.6,
+      "default_ctx": 16384,
+      "max_output": 4096,
+      "tools": true,
+      "reasoning": false,
+      "notes": "Dedicated non-thinking code specialist quantized with imatrix by bartowski; very predictable tool calls."
+    },
+    "qwen3-8b-abliterated": {
+      "name": "Qwen 3 8B Abliterated v2 (Q4_K_M)",
+      "recommended_tag": "balanced",
+      "repo": "mradermacher/Huihui-Qwen3-8B-abliterated-v2-GGUF",
+      "source_model": "huihui-ai/Huihui-Qwen3-8B-abliterated-v2",
+      "filename": "Huihui-Qwen3-8B-abliterated-v2.Q4_K_M.gguf",
+      "url": "https://huggingface.co/mradermacher/Huihui-Qwen3-8B-abliterated-v2-GGUF/resolve/main/Huihui-Qwen3-8B-abliterated-v2.Q4_K_M.gguf",
+      "size_gb": 5.03,
+      "ram_estimate_gb": 7.0,
+      "default_ctx": 16384,
+      "max_output": 4096,
+      "tools": true,
+      "reasoning": true,
+      "notes": "Mature Qwen3 8B v2 abliteration with reliable OpenAI-compatible function calling and good speed."
+    }
+  }
+}

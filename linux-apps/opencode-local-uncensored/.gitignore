@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+*.gguf
+*.tar.gz
+*.bak
+.env
