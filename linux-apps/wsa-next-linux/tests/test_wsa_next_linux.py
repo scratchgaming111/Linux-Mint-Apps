@@ -419,14 +419,35 @@ class BackendKeymapCliTests(unittest.TestCase):
     def test_gui_offscreen_smoke(self) -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PyQt6.QtWidgets import QApplication
+        from wsa_next_linux.gui.apk_dialog import ApkInstallDialog
         from wsa_next_linux.gui.main_window import MainWindow
         from wsa_next_linux.gui.theme import DARK_STYLESHEET
+        from wsa_next_linux.desktop_integration import register_apk_file_handler
 
         app = QApplication.instance() or QApplication([])
         app.setStyleSheet(DARK_STYLESHEET)
         win = MainWindow()
         self.assertEqual(win.stack.count(), 7)
+        self.assertTrue(win.acceptDrops())
         win.close()
+
+        with tempfile.TemporaryDirectory() as td:
+            apk = Path(td) / "doubleclick.apk"
+            axml = _build_minimal_axml("com.example.click", "2.0.0", "Click App")
+            with zipfile.ZipFile(apk, "w") as zf:
+                zf.writestr("AndroidManifest.xml", axml)
+            dlg = ApkInstallDialog(apk)
+            self.assertEqual(dlg.name_label.text(), "Click App")
+            self.assertEqual(dlg.pkg_label.text(), "com.example.click")
+            dlg.close()
+
+            ok, handler_path, _msg = register_apk_file_handler(
+                apps_dir=Path(td) / "applications",
+                set_default=False,
+            )
+            self.assertTrue(ok)
+            self.assertIn("open-apk %f", handler_path.read_text(encoding="utf-8"))
+            self.assertIn("application/vnd.android.package-archive", handler_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

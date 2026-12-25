@@ -51,6 +51,9 @@ wsa-next-linux fetch-manifest --nogapps        # NoGApps variant
 wsa-next-linux download --convert-qcow2        # Download & convert VHDX -> qcow2
 wsa-next-linux vm command                      # Print QEMU/KVM + vhost-vsock command line
 wsa-next-linux inspect-apk app.apk             # Pure-Python AXML + ABI + icon inspection
+wsa-next-linux open-apk app.apk                # Open double-click APK installer dialog
+wsa-next-linux set-apk-handler                 # Register as default .apk double-click handler
+wsa-next-linux apk-handler-status              # Check current default .apk handler
 wsa-next-linux install-apk app.apk --shortcut  # Install + create .desktop launcher
 wsa-next-linux shortcuts list
 wsa-next-linux bridge --transport unix --enable-all

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 UPSTREAM_VERSION = "0.5.8"
 APP_TITLE = "WSA-Next Linux"
 APP_ID = "wsa-next-linux"

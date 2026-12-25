@@ -17,6 +17,10 @@ fi
 ln -sf "$ROOT/packaging/wsa-next-linux" "$BIN_DIR/wsa-next-linux"
 cp "$ROOT/packaging/wsa-next-linux.svg" "$ICON_DIR/wsa-next-linux.svg"
 cp "$ROOT/packaging/wsa-next-linux.desktop" "$APPS_DIR/wsa-next-linux.desktop"
+cp "$ROOT/packaging/wsa-next-linux-apk.desktop" "$APPS_DIR/wsa-next-linux-apk.desktop"
 
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS_DIR" || true
-echo "Installed WSA-Next Linux to $BIN_DIR/wsa-next-linux and $APPS_DIR/wsa-next-linux.desktop"
+if command -v xdg-mime >/dev/null 2>&1; then
+    xdg-mime default wsa-next-linux-apk.desktop application/vnd.android.package-archive
+fi
+echo "Installed WSA-Next Linux and registered double-click .apk handler (wsa-next-linux-apk.desktop)."

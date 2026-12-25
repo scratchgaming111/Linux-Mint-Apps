@@ -44,9 +44,17 @@ from ..core.backup import create_backup, list_backups, verify_backup
 from ..core.google_play import refresh_google_play_check, register_google_play
 from ..core.keymap_profiles import list_profiles
 from ..core.root_tools import find_kernelsu_next, find_latest_magisk, store_root_apk, verified_root_apk
-from ..desktop_integration import create_app_shortcut, list_app_shortcuts, remove_app_shortcut
+from ..desktop_integration import (
+    create_app_shortcut,
+    is_default_apk_handler,
+    list_app_shortcuts,
+    query_default_apk_handler,
+    register_apk_file_handler,
+    remove_app_shortcut,
+)
 from ..manifest import Manifest, fetch_manifest, human_bytes
 from ..protocols import ALL_PORTS
+from .apk_dialog import ApkInstallDialog
 from .theme import DARK_STYLESHEET, badge_style
 
 
@@ -99,6 +107,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{APP_TITLE} v{__version__}")
         self.resize(1140, 740)
         self.setMinimumSize(940, 620)
+        self.setAcceptDrops(True)
         self.log_signal.connect(self._append_bridge_log)
 
         root = QWidget()
@@ -387,10 +396,16 @@ class MainWindow(QMainWindow):
         btn_remove = QPushButton("Remove Selected Shortcut")
         btn_remove.setObjectName("DangerButton")
         btn_remove.clicked.connect(self._on_remove_shortcut)
-        for b in (btn_inspect, btn_install, btn_refresh, btn_remove):
+        btn_handler = QPushButton("Set as Default .apk Handler")
+        btn_handler.clicked.connect(self._on_set_apk_handler)
+        for b in (btn_inspect, btn_install, btn_handler, btn_refresh, btn_remove):
             btn_row.addWidget(b)
         btn_row.addStretch()
         layout.addLayout(btn_row)
+
+        self.apk_handler_badge = _make_badge("", "info")
+        layout.addWidget(self.apk_handler_badge, 0, Qt.AlignmentFlag.AlignLeft)
+        self._refresh_apk_handler_badge()
 
         self.apk_output = QPlainTextEdit()
         self.apk_output.setReadOnly(True)
@@ -431,25 +446,40 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "Install APK", "", "Android Packages (*.apk)")
         if not path:
             return
-        ok, msg = self._active_backend().install_apk(Path(path))
-        if ok:
-            try:
-                info = inspect_apk(path)
-                if info.package:
-                    icon_file = (
-                        extract_apk_icon(path, default_icons_dir() / f"wsa-next-{info.package}.png")
-                        if info.icon_entry
-                        else None
-                    )
-                    create_app_shortcut(
-                        info.package, info.display_name, activity=info.launchable_activity, icon_source=icon_file
-                    )
-                    self._refresh_shortcuts()
-            except Exception:
-                pass
-            QMessageBox.information(self, APP_TITLE, msg)
+        dlg = ApkInstallDialog(path, self, settings=self.settings)
+        dlg.exec()
+        self._refresh_shortcuts()
+
+    def _refresh_apk_handler_badge(self) -> None:
+        if is_default_apk_handler():
+            self.apk_handler_badge.setText("Double-click .apk handler: WSA-Next Linux (Active)")
+            self.apk_handler_badge.setStyleSheet(badge_style("ok"))
         else:
-            QMessageBox.warning(self, APP_TITLE, msg)
+            current = query_default_apk_handler() or "none"
+            self.apk_handler_badge.setText(f"Double-click .apk handler: {current}")
+            self.apk_handler_badge.setStyleSheet(badge_style("warn"))
+
+    def _on_set_apk_handler(self) -> None:
+        ok, _path, msg = register_apk_file_handler(set_default=True)
+        self._refresh_apk_handler_badge()
+        QMessageBox.information(self, APP_TITLE, msg) if ok else QMessageBox.warning(self, APP_TITLE, msg)
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            for url in event.mimeData().urls():
+                if url.isLocalFile() and url.toLocalFile().lower().endswith(".apk"):
+                    event.acceptProposedAction()
+                    return
+        event.ignore()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        for url in event.mimeData().urls():
+            local = url.toLocalFile()
+            if local.lower().endswith(".apk"):
+                dlg = ApkInstallDialog(local, self, settings=self.settings)
+                dlg.exec()
+                self._refresh_shortcuts()
+        event.acceptProposedAction()
 
     def _refresh_shortcuts(self) -> None:
         items = list_app_shortcuts()

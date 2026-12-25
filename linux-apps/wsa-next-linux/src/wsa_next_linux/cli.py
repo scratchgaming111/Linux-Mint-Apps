@@ -25,7 +25,14 @@ from .core.root_tools import (
     store_root_apk,
     verified_root_apk,
 )
-from .desktop_integration import create_app_shortcut, list_app_shortcuts, remove_app_shortcut
+from .desktop_integration import (
+    create_app_shortcut,
+    is_default_apk_handler,
+    list_app_shortcuts,
+    query_default_apk_handler,
+    register_apk_file_handler,
+    remove_app_shortcut,
+)
 from .downloader import download_and_install_components
 from .manifest import fetch_manifest, human_bytes
 from .protocols import ALL_PORTS
@@ -469,6 +476,27 @@ def cmd_keymap(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_open_apk(args: argparse.Namespace) -> int:
+    from .gui.apk_dialog import launch_apk_dialog
+
+    return launch_apk_dialog(args.apk)
+
+
+def cmd_set_apk_handler(args: argparse.Namespace) -> int:
+    ok, path, msg = register_apk_file_handler(set_default=not args.no_default)
+    print(msg)
+    if args.no_default:
+        print(f"Handler file: {path}")
+    return 0 if ok else 1
+
+
+def cmd_apk_handler_status(_args: argparse.Namespace) -> int:
+    current = query_default_apk_handler() or "(none)"
+    active = is_default_apk_handler()
+    print(f"Default .apk handler: {current} ({'WSA-Next Linux' if active else 'other'})")
+    return 0
+
+
 def cmd_gui(_args: argparse.Namespace) -> int:
     from .gui.main_window import launch_gui
 
@@ -585,6 +613,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("action", choices=["list", "show"])
     p.add_argument("--profile")
     p.set_defaults(func=cmd_keymap)
+
+    p = sub.add_parser("open-apk", help="Open the graphical APK installer dialog (used on double-click)")
+    p.add_argument("apk")
+    p.set_defaults(func=cmd_open_apk)
+
+    p = sub.add_parser("set-apk-handler", help="Register WSA-Next Linux as default handler for .apk files")
+    p.add_argument("--no-default", action="store_true", help="Write handler entry without changing default MIME app")
+    p.set_defaults(func=cmd_set_apk_handler)
+
+    p = sub.add_parser("apk-handler-status", help="Show the current default handler for .apk files")
+    p.set_defaults(func=cmd_apk_handler_status)
 
     p = sub.add_parser("gui", help="Launch the TokyoNight-Sapphire PyQt6 desktop app")
     p.set_defaults(func=cmd_gui)

@@ -156,3 +156,76 @@ def open_url(url: str) -> bool:
         stderr=subprocess.DEVNULL,
     )
     return proc.poll() is None or proc.returncode == 0
+
+
+APK_MIME_TYPE = "application/vnd.android.package-archive"
+APK_HANDLER_DESKTOP_ID = "wsa-next-linux-apk.desktop"
+
+
+def query_default_apk_handler() -> str:
+    xdg_mime = shutil.which("xdg-mime")
+    if not xdg_mime:
+        return ""
+    try:
+        proc = subprocess.run(
+            [xdg_mime, "query", "default", APK_MIME_TYPE],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+        return proc.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def is_default_apk_handler() -> bool:
+    return query_default_apk_handler() == APK_HANDLER_DESKTOP_ID
+
+
+def register_apk_file_handler(
+    *,
+    launcher_bin: str = "wsa-next-linux",
+    apps_dir: Path | None = None,
+    set_default: bool = True,
+) -> tuple[bool, Path, str]:
+    """Install a NoDisplay desktop handler for *.apk and optionally set it as default."""
+    a_dir = apps_dir or default_applications_dir()
+    a_dir.mkdir(parents=True, exist_ok=True)
+    desktop_path = a_dir / APK_HANDLER_DESKTOP_ID
+    lines = [
+        "[Desktop Entry]",
+        "Type=Application",
+        "Version=1.0",
+        "Name=WSA-Next Linux APK Installer",
+        "GenericName=Android Package Installer",
+        "Comment=Inspect and install Android APK files with WSA-Next Linux",
+        f"Exec={shlex.quote(launcher_bin)} open-apk %f",
+        "Icon=wsa-next-linux",
+        "Terminal=false",
+        "NoDisplay=true",
+        f"MimeType={APK_MIME_TYPE};",
+        "Categories=System;Utility;",
+        "StartupWMClass=WSA-Next Linux",
+    ]
+    desktop_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    desktop_path.chmod(0o644)
+
+    upd_desktop = shutil.which("update-desktop-database")
+    if upd_desktop:
+        subprocess.run([upd_desktop, str(a_dir)], capture_output=True, check=False)
+
+    if set_default:
+        xdg_mime = shutil.which("xdg-mime")
+        if not xdg_mime:
+            return False, desktop_path, "xdg-mime not found; handler file written but not set as default."
+        proc = subprocess.run(
+            [xdg_mime, "default", APK_HANDLER_DESKTOP_ID, APK_MIME_TYPE],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return False, desktop_path, proc.stderr.strip() or "Failed to set default APK handler."
+        return True, desktop_path, f"Set {APK_HANDLER_DESKTOP_ID} as default handler for .apk files."
+
+    return True, desktop_path, f"Registered handler at {desktop_path}."
