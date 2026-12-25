@@ -252,6 +252,8 @@ class ModMenuWindow(QMainWindow):
         self._current_file_path: Optional[str] = None
         self._ideologies_loaded = False
         self._ai_auto_enabled = False
+        self._auto_reject_peace = True
+        self._bridge_was_connected = False
         self._was_in_campaign = False
         self._last_ai_auto_turn: Optional[int] = None
 
@@ -544,6 +546,15 @@ class ModMenuWindow(QMainWindow):
         f_dis.clicked.connect(lambda: self._quick_action([{"type": "set_game_rules", "fogOfWar": 2}], "Fog of War Discovery"))
         for btn in (s_on, s_off, f_off, f_cls, f_dis):
             rul.addWidget(btn)
+        self.auto_reject_peace_btn = QPushButton("Auto-Reject Peace: ON")
+        self.auto_reject_peace_btn.setObjectName("AutoAiBtn")
+        self.auto_reject_peace_btn.setCheckable(True)
+        self.auto_reject_peace_btn.setChecked(True)
+        self.auto_reject_peace_btn.setToolTip(
+            "Automatically decline any incoming peace treaty offers from AI nations so you never have to click Decline or Accept."
+        )
+        self.auto_reject_peace_btn.toggled.connect(self._on_auto_reject_peace_toggled)
+        rul.addWidget(self.auto_reject_peace_btn)
         rul_v.addLayout(rul)
 
         extra_r = QHBoxLayout()
@@ -745,6 +756,20 @@ class ModMenuWindow(QMainWindow):
             dgrid.addWidget(b, idx // 2, idx % 2)
         dl.addLayout(dgrid)
 
+        peace_row = QHBoxLayout()
+        self.auto_reject_peace_cb = QCheckBox("Auto-Reject Incoming Peace Offers")
+        self.auto_reject_peace_cb.setChecked(True)
+        self.auto_reject_peace_cb.setToolTip(
+            "Automatically decline all incoming peace treaty offers and close any peace response prompt."
+        )
+        self.auto_reject_peace_cb.toggled.connect(self._sync_auto_reject_peace_from_cb)
+        peace_row.addWidget(self.auto_reject_peace_cb)
+        peace_row.addStretch()
+        self.peace_rejected_lbl = QLabel("Auto-declined: 0")
+        self.peace_rejected_lbl.setStyleSheet("color: #9fb0c9; font-size: 12px;")
+        peace_row.addWidget(self.peace_rejected_lbl)
+        dl.addLayout(peace_row)
+
         self.wars_summary_lbl = QLabel("Active Wars: —")
         self.wars_summary_lbl.setWordWrap(True)
         self.wars_summary_lbl.setStyleSheet("color: #9fb0c9; font-size: 12px; margin-top: 6px;")
@@ -868,6 +893,10 @@ class ModMenuWindow(QMainWindow):
         if directive:
             self.auto_directive_in.setText(directive)
 
+        auto_reject = self.settings.value("auto_reject_peace", True, type=bool)
+        self._auto_reject_peace = bool(auto_reject)
+        self._update_auto_reject_peace_ui()
+
         auto_on = self.settings.value("ai_auto_enabled", False, type=bool)
         if auto_on:
             self.auto_ai_btn.blockSignals(True)
@@ -926,6 +955,35 @@ class ModMenuWindow(QMainWindow):
     def _sync_auto_ai_from_tab(self, checked: bool) -> None:
         if self.auto_ai_btn.isChecked() != checked:
             self.auto_ai_btn.setChecked(checked)
+
+    def _update_auto_reject_peace_ui(self) -> None:
+        self.auto_reject_peace_btn.blockSignals(True)
+        self.auto_reject_peace_btn.setChecked(self._auto_reject_peace)
+        self.auto_reject_peace_btn.setText(
+            f"Auto-Reject Peace: {'ON' if self._auto_reject_peace else 'OFF'}"
+        )
+        self.auto_reject_peace_btn.blockSignals(False)
+
+        self.auto_reject_peace_cb.blockSignals(True)
+        self.auto_reject_peace_cb.setChecked(self._auto_reject_peace)
+        self.auto_reject_peace_cb.blockSignals(False)
+
+    def _sync_auto_reject_peace_from_cb(self, checked: bool) -> None:
+        if checked != self._auto_reject_peace:
+            self._on_auto_reject_peace_toggled(checked)
+
+    def _on_auto_reject_peace_toggled(self, checked: bool) -> None:
+        self._auto_reject_peace = bool(checked)
+        self.settings.setValue("auto_reject_peace", self._auto_reject_peace)
+        self._update_auto_reject_peace_ui()
+        if self.last_status.get("connected"):
+            res = self.bridge.run_actions(
+                [{"type": "set_auto_reject_peace", "enabled": self._auto_reject_peace}],
+                toast=f"[Mod] Auto-Reject Peace {'ON' if self._auto_reject_peace else 'OFF'}",
+            )
+            if not res.get("ok"):
+                QMessageBox.warning(self, "Mod Menu", str(res.get("error", "Failed to update Auto-Reject Peace")))
+            self.refresh_status()
 
     def _update_auto_ai_button_ui(self) -> None:
         running = bool(self._ai_worker and self._ai_worker.isRunning() and self._ai_worker.mode == "auto_everything")
@@ -1049,6 +1107,7 @@ class ModMenuWindow(QMainWindow):
     def _on_status_ready(self, st: Dict[str, Any]) -> None:
         self.last_status = st
         if not st.get("connected"):
+            self._bridge_was_connected = False
             self._ideologies_loaded = False
             self._was_in_campaign = False
             self._last_ai_auto_turn = None
@@ -1069,6 +1128,18 @@ class ModMenuWindow(QMainWindow):
             self._update_auto_ai_button_ui()
             return
         self.conn_badge.setToolTip("")
+        just_connected = not self._bridge_was_connected
+        self._bridge_was_connected = True
+        rejected_count = int(st.get("peaceOffersRejected", 0) or 0)
+        last_from = str(st.get("lastRejectedPeaceFrom") or "")
+        if last_from:
+            self.peace_rejected_lbl.setText(f"Auto-declined: {rejected_count} (last: {last_from})")
+        else:
+            self.peace_rejected_lbl.setText(f"Auto-declined: {rejected_count}")
+        if just_connected or (
+            "autoRejectPeace" in st and bool(st.get("autoRejectPeace")) != self._auto_reject_peace
+        ):
+            self.bridge.run_actions([{"type": "set_auto_reject_peace", "enabled": self._auto_reject_peace}])
 
         if not st.get("inCampaign"):
             self._was_in_campaign = False

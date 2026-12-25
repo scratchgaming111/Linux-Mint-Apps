@@ -28,10 +28,19 @@
     var CFG = null;
     var GameCalendar = null;
     var Commands = null;
+    var DiplomacyManager = null;
+    var MenuPeaceTreatyResponse = null;
+    var RTS = null;
 
     var PORT = 47202;
     var fieldCache = {};
     var methodCache = {};
+
+    var autoRejectPeace = true;
+    var peaceOffersRejected = 0;
+    var lastRejectedPeaceFrom = "";
+    var wasRtsRunning = false;
+    var autoRejectInFlight = false;
 
     function findField(cls, name) {
         var key = String(cls.getName()) + "#" + name;
@@ -153,6 +162,9 @@
             CFG = JClass.forName("age.of.civilizations2.jakowski.lukasz.CFG");
             GameCalendar = JClass.forName("age.of.civilizations2.jakowski.lukasz.Game_Calendar");
             Commands = JClass.forName("age.of.civilizations2.jakowski.lukasz.Commands");
+            DiplomacyManager = JClass.forName("age.of.civilizations2.jakowski.lukasz.DiplomacyManager");
+            MenuPeaceTreatyResponse = JClass.forName("age.of.civilizations2.jakowski.lukasz.Menu_PeaceTreaty_Response");
+            RTS = JClass.forName("age.of.civilizations2.jakowski.lukasz.RTS");
         }
     }
 
@@ -203,8 +215,111 @@
     function getPlayerCivId() {
         var g = gf(CFG, "game");
         if (!g || Number(cm(g, "getPlayersSize")) <= 0) return -1;
-        var player0 = cm(g, "getPlayer", 0);
+        var playerIdx = Number(gf(CFG, "PLAYER_TURNID"));
+        var playersSize = Number(cm(g, "getPlayersSize"));
+        if (isNaN(playerIdx) || playerIdx < 0 || playerIdx >= playersSize) playerIdx = 0;
+        var player0 = cm(g, "getPlayer", playerIdx);
         return player0 ? Number(cm(player0, "getCivID")) : -1;
+    }
+
+    function autoRejectPeaceTick() {
+        if (!autoRejectPeace || !isInCampaign()) {
+            wasRtsRunning = false;
+            return 0;
+        }
+        var g = gf(CFG, "game");
+        var mm = gf(CFG, "menuManager");
+        if (!g || !mm) return 0;
+
+        var pCivId = getPlayerCivId();
+        if (pCivId < 1 || pCivId >= Number(cm(g, "getCivsSize"))) return 0;
+
+        var rtsPaused = RTS ? Boolean(gf(RTS, "PAUSE")) : true;
+        var declinedCount = 0;
+        var pausedByPeace = false;
+        var lastSender = "";
+
+        var playerCiv = cm(g, "getCiv", pCivId);
+        if (playerCiv) {
+            var diploData = cm(playerCiv, "getCivilization_Diplomacy_GameData");
+            var msgBox = diploData ? gf(diploData, "messageBox") : null;
+            if (msgBox) {
+                var mSize = Number(cm(msgBox, "getMessagesSize"));
+                for (var i = mSize - 1; i >= 0; i--) {
+                    var msg = cm(msgBox, "getMessage", i);
+                    if (!msg) continue;
+                    var mt = gf(msg, "messageType");
+                    if (!mt || String(cm(mt, "name")) !== "PEACE_TREATY_LIST_OF_DEMANDS") continue;
+
+                    var msgWillPause = Boolean(gf(msg, "willPauseTheGame"));
+                    if (!msgWillPause) {
+                        pausedByPeace = true;
+                    }
+
+                    var tagRaw = gf(msg, "TAG");
+                    var tag = tagRaw ? String(tagRaw) : "";
+                    var fromCivId = Number(gf(msg, "iFromCivID"));
+                    if (fromCivId > 0 && fromCivId < Number(cm(g, "getCivsSize"))) {
+                        var fromCiv = cm(g, "getCiv", fromCivId);
+                        if (fromCiv) lastSender = String(cm(fromCiv, "getCivName"));
+                    }
+
+                    if (tag && Number(cm(g, "getPeaceTreaty_GameDataID", tag)) >= 0) {
+                        cm(msg, "onDecline", pCivId);
+                    }
+                    cm(msgBox, "removeMessage", i);
+                    declinedCount++;
+                    peaceOffersRejected++;
+                    if (lastSender) lastRejectedPeaceFrom = lastSender;
+                }
+                if (declinedCount > 0) {
+                    cm(mm, "rebuildInGame_Messages");
+                }
+            }
+        }
+
+        // If the peace treaty response menu or confirmation dialog is already open, auto-decline & close it.
+        if (Boolean(cm(mm, "getInGame_PeaceTreaty_Response"))) {
+            var respTagRaw = gf(g, "sRespondToPeaceTreatyID");
+            var respTag = respTagRaw ? String(respTagRaw) : "";
+            if (respTag && Number(cm(g, "getPeaceTreaty_GameDataID", respTag)) >= 0) {
+                cm(DiplomacyManager, "declinePeaceTreaty", pCivId, respTag);
+                declinedCount++;
+                peaceOffersRejected++;
+                if (!lastSender) lastSender = "peace offer";
+            }
+            sf(g, "sRespondToPeaceTreatyID", "");
+
+            var dt = gf(CFG, "dialogType");
+            if (dt) {
+                var dName = String(cm(dt, "name"));
+                if (dName === "PEACE_TREARY_ACCEPT" || dName === "PEACE_TREARY_REFUSE") {
+                    var dlgMenu = cm(mm, "getDialogMenu");
+                    if (dlgMenu && Boolean(cm(dlgMenu, "getVisible"))) {
+                        cm(dlgMenu, "setVisible", false);
+                    }
+                }
+            }
+
+            cm(MenuPeaceTreatyResponse, "backToInGame");
+            cm(mm, "setVisible_Menu_InGame_CurrentWars", false);
+        }
+
+        if (declinedCount > 0) {
+            if (RTS && wasRtsRunning && rtsPaused && pausedByPeace && Boolean(gf(RTS, "PAUSE"))) {
+                cm(RTS, "pauseUnpause");
+            }
+            var toastObj = gf(CFG, "toast");
+            if (toastObj) {
+                var toastText = (declinedCount === 1 && lastSender)
+                    ? ("[Mod] Auto-declined peace from " + lastSender)
+                    : ("[Mod] Auto-declined " + declinedCount + " peace offer(s)");
+                cm(toastObj, "setInView", toastText);
+            }
+        }
+
+        wasRtsRunning = RTS ? !Boolean(gf(RTS, "PAUSE")) : false;
+        return declinedCount;
     }
 
     function summarizeProvince(pid) {
@@ -346,7 +461,10 @@
                     inGameView: mm ? Boolean(cm(mm, "getInGameView")) : false,
                     playersSize: g ? Number(cm(g, "getPlayersSize")) : 0,
                     sandboxMode: Boolean(gf(CFG, "SANDBOX_MODE")),
-                    fogOfWar: Number(gf(CFG, "FOG_OF_WAR"))
+                    fogOfWar: Number(gf(CFG, "FOG_OF_WAR")),
+                    autoRejectPeace: autoRejectPeace,
+                    peaceOffersRejected: peaceOffersRejected,
+                    lastRejectedPeaceFrom: lastRejectedPeaceFrom
                 };
             }
             var pCivId = getPlayerCivId();
@@ -402,6 +520,9 @@
                 sandboxMode: Boolean(gf(CFG, "SANDBOX_MODE")),
                 fogOfWar: Number(gf(CFG, "FOG_OF_WAR")),
                 spectatorMode: Boolean(gf(CFG, "SPECTATOR_MODE")),
+                autoRejectPeace: autoRejectPeace,
+                peaceOffersRejected: peaceOffersRejected,
+                lastRejectedPeaceFrom: lastRejectedPeaceFrom,
                 player: pCivId > 0 ? summarizeCiv(pCivId, false) : null,
                 activeProvince: activePid >= 0 ? summarizeProvince(activePid) : null,
                 wars: wars,
@@ -645,6 +766,21 @@
         var t = String(act.type || "");
         var pCivId = getPlayerCivId();
 
+        if (t === "set_auto_reject_peace") {
+            autoRejectPeace = Boolean(act.enabled);
+            var declinedNow = 0;
+            if (autoRejectPeace && isInCampaign()) {
+                declinedNow = autoRejectPeaceTick();
+            }
+            return {
+                ok: true,
+                type: t,
+                autoRejectPeace: autoRejectPeace,
+                declinedNow: declinedNow,
+                peaceOffersRejected: peaceOffersRejected
+            };
+        }
+
         if (t === "set_game_rules") {
             if (act.sandboxMode !== undefined) sf(CFG, "SANDBOX_MODE", Boolean(act.sandboxMode));
             if (act.fogOfWar !== undefined) sf(CFG, "FOG_OF_WAR", Number(act.fogOfWar));
@@ -652,7 +788,11 @@
             if (act.gameSpeed !== undefined) sf(GameCalendar, "GAME_SPEED", Number(act.gameSpeed));
             if (act.aiAggressiveness !== undefined) sf(GameCalendar, "AI_AGGRESSIVNESS", Number(act.aiAggressiveness));
             if (act.colonization !== undefined) sf(GameCalendar, "ENABLE_COLONIZATION", Boolean(act.colonization));
-            return { ok: true, type: t, detail: "Updated game rules" };
+            if (act.autoRejectPeace !== undefined) {
+                autoRejectPeace = Boolean(act.autoRejectPeace);
+                if (autoRejectPeace && isInCampaign()) autoRejectPeaceTick();
+            }
+            return { ok: true, type: t, detail: "Updated game rules", autoRejectPeace: autoRejectPeace };
         }
 
         if (t === "toast") {
@@ -1038,6 +1178,38 @@
         }
     });
 
+    var autoRejectThread = new DaemonThread(new Runnable({
+        run: function () {
+            while (true) {
+                try {
+                    DaemonThread.sleep(100);
+                    if (!autoRejectPeace || !isGdxReady() || autoRejectInFlight) continue;
+                    autoRejectInFlight = true;
+                    try {
+                        Gdx.app.postRunnable(new Runnable({
+                            run: function () {
+                                try {
+                                    ensureGameClasses();
+                                    autoRejectPeaceTick();
+                                } catch (e) {
+                                    // Avoid spamming logs during campaign load/unload transitions
+                                } finally {
+                                    autoRejectInFlight = false;
+                                }
+                            }
+                        }));
+                    } catch (postErr) {
+                        autoRejectInFlight = false;
+                    }
+                } catch (loopErr) {
+                    autoRejectInFlight = false;
+                }
+            }
+        }
+    }), "AoH2-ModBridge-AutoReject");
+    autoRejectThread.setDaemon(true);
+    autoRejectThread.start();
+
     server.start();
-    java.lang.System.out.println("[AoH2-ModBridge] Listening on http://127.0.0.1:" + PORT);
+    java.lang.System.out.println("[AoH2-ModBridge] Listening on http://127.0.0.1:" + PORT + " (autoRejectPeace=" + autoRejectPeace + ")");
 })();

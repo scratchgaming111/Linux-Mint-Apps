@@ -68,6 +68,8 @@ LIVE IN-GAME ACTIONS (when live bridge is connected & inCampaign=true):
   (Any subset of fields may be passed! "province" can be "active", a province ID, or a province name.)
 - {"type": "bulk_civ_provinces", "civ": "player", "happiness": 1.0, "revolutionaryRisk": 0.0, "development": 1.5, "developmentMin": 1.0, "economyAdd": 5000, "economyMul": 1.5, "populationMul": 1.2, "armyAdd": 1000, "addCore": true, "farm": 3, "workshop": 3, "library": 3, "armoury": 3, "fort": 2, "watchTower": 2, "supply": 2}
 - {"type": "diplomacy", "op": "declare_war"|"white_peace"|"white_peace_all"|"white_peace_return"|"set_relation"|"set_truce"|"set_non_aggression"|"set_defensive_pact"|"set_military_access"|"set_vassal"|"free_vassal"|"annex_civ", "civA": "player", "civB": "France", "value": 100}
+- {"type": "set_auto_reject_peace", "enabled": true}
+  (Automatically declines all incoming peace treaty offers so the player never has to press Decline or Accept.)
 - {"type": "set_game_rules", "sandboxMode": true, "fogOfWar": 0, "spectatorMode": false, "gameSpeed": 1.0, "aiAggressiveness": 1.0, "colonization": true}
   (fogOfWar: 0=Off, 1=Classic, 2=Discovery)
 - {"type": "select_province", "province": "Berlin"}
