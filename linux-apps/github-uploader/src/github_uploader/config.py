@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field
 import json
 import os
 from pathlib import Path
+import tempfile
 from typing import Any
 
 DEFAULT_PROJECTS_DIR = "/home/linux/Projects"
@@ -216,14 +217,25 @@ class ConfigManager:
         return AppConfig()
 
     def save(self) -> None:
-        """Persist configuration to disk with restrictive 0600 permissions."""
+        """Persist configuration atomically to disk with restrictive 0600 permissions."""
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(self.config.to_dict(), indent=2)
-        self.config_path.write_text(payload, encoding="utf-8")
+        payload = json.dumps(self.config.to_dict(), indent=2) + "\n"
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{self.config_path.name}.",
+            dir=str(self.config_path.parent),
+        )
         try:
+            os.chmod(tmp_name, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            os.replace(tmp_name, self.config_path)
             os.chmod(self.config_path, 0o600)
-        except OSError:
-            pass
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     def get_token(self) -> str:
         """Return active GitHub token from keyring or local fallback."""
@@ -300,7 +312,7 @@ def redact_secrets(text: str, secret: str = "") -> str:
     masked = text
     if secret:
         masked = masked.replace(secret, "***TOKEN***")
-    for prefix in ("ghp_", "github_pat_", "gho_", "ghu_", "ghs_"):
+    for prefix in ("ghp_", "github_pat_", "gho_", "ghu_", "ghs_", "ghr_"):
         idx = masked.find(prefix)
         while idx != -1:
             end = idx + len(prefix)

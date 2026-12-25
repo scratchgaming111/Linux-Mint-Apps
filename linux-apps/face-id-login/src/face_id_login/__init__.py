@@ -1,6 +1,6 @@
 """Face ID Login — local facial recognition authentication for Linux."""
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 APP_NAME = "Face ID Login"
 PKG_NAME = "face-id-login"

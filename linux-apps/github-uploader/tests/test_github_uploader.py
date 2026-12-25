@@ -92,6 +92,11 @@ class TestConfigManager(unittest.TestCase):
             self.assertNotIn("ghp_superSecret123456789", masked)
             self.assertIn("***TOKEN***", masked)
 
+            # Ensure refresh tokens (ghr_) are also redacted
+            masked_ghr = redact_secrets("refresh=ghr_abcDef123456")
+            self.assertNotIn("ghr_abcDef123456", masked_ghr)
+            self.assertIn("***TOKEN***", masked_ghr)
+
     def test_saved_repos_add_and_remove(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             mgr = ConfigManager(config_path=Path(tmp) / "config.json", allow_keyring=False)
@@ -201,6 +206,52 @@ class TestGitHubApiAndLinks(unittest.TestCase):
         # Empty token error
         with self.assertRaises(GitHubApiError):
             GitHubClient(token="").verify_token()
+
+    def test_list_repositories_paginates(self) -> None:
+        session = MagicMock()
+
+        def repo_item(n: int) -> dict[str, object]:
+            return {
+                "name": f"repo-{n}",
+                "full_name": f"u/repo-{n}",
+                "clone_url": f"https://github.com/u/repo-{n}.git",
+                "ssh_url": f"git@github.com:u/repo-{n}.git",
+                "html_url": f"https://github.com/u/repo-{n}",
+                "private": False,
+                "default_branch": "main",
+                "description": "",
+                "size": 1,
+                "owner": {"login": "u"},
+            }
+
+        p1 = MagicMock(status_code=200, headers={}, reason="OK")
+        p1.json.return_value = [repo_item(i) for i in range(100)]
+        p2 = MagicMock(status_code=200, headers={}, reason="OK")
+        p2.json.return_value = [repo_item(100), repo_item(101)]
+        session.request.side_effect = [p1, p2]
+
+        repos = GitHubClient(token="ghp_abc", session=session).list_repositories(limit=150)
+        self.assertEqual(len(repos), 102)
+        self.assertEqual(session.request.call_count, 2)
+        self.assertEqual(session.request.call_args_list[1].kwargs["params"]["page"], 2)
+
+    def test_cli_status_and_save_settings_preserves_oauth(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        from github_uploader.__main__ import _build_parser, _run_cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = ConfigManager(config_path=Path(tmp) / "config.json", allow_keyring=False)
+            mgr.config.auth_mode = "oauth"
+            mgr.config.github_username = "tester"
+            mgr.save()
+            args = _build_parser().parse_args(["--status"])
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = _run_cli(args, cfg_mgr=mgr)
+            self.assertEqual(rc, 0)
+            self.assertIn("Auth Mode     : oauth", buf.getvalue())
+            self.assertIn("@tester", buf.getvalue())
 
 
 class TestRecommender(unittest.TestCase):
@@ -763,6 +814,12 @@ class TestGuiOffscreen(unittest.TestCase):
             preview_text = win.cmd_preview_edit.toPlainText()
             self.assertIn("git remote add origin https://github.com/scratchgaming111/Linux-Mint-Apps.git", preview_text)
             self.assertIn("git push -u origin main", preview_text)
+
+            # Saving settings must preserve oauth auth_mode instead of overwriting with pat
+            win.cfg.auth_mode = "oauth"
+            win.use_system_git_chk.setChecked(False)
+            win._on_save_settings()
+            self.assertEqual(win.cfg.auth_mode, "oauth")
             win.close()
         app.processEvents()
 

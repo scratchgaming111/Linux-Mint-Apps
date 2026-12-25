@@ -80,16 +80,24 @@ def authenticate_pam_env(env: dict[str, str] | None = None) -> int:
                 time.sleep(0.03)
                 continue
 
-            face = engine.detect_primary_face(
-                frame,
-                hfov_deg=config.camera_hfov_deg,
-                focal_scale=config.focal_scale,
-            )
+            try:
+                face = engine.detect_primary_face(
+                    frame,
+                    hfov_deg=config.camera_hfov_deg,
+                    focal_scale=config.focal_scale,
+                )
+            except Exception as exc:
+                _log(syslog.LOG_ERR, f"Face detection error for {pam_user} ({pam_service}): {exc}")
+                return 1
             if face is None:
                 consecutive_matches = 0
                 continue
 
-            embedding = engine.extract_embedding(frame, face)
+            try:
+                embedding = engine.extract_embedding(frame, face)
+            except Exception as exc:
+                _log(syslog.LOG_ERR, f"Embedding error for {pam_user} ({pam_service}): {exc}")
+                return 1
             decision = evaluate_face_match(
                 candidate_embedding=embedding,
                 distance_cm=face.distance_cm,

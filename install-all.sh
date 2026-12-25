@@ -48,6 +48,7 @@ DEB_PROJECTS=(
   linux-apps/deb-manager
   linux-apps/face-id-login
   linux-apps/github-uploader
+  linux-apps/mint-driver
   linux-apps/script2deb
   linux-apps/script-runner
   linux-apps/spotdl-manager
@@ -193,7 +194,7 @@ COOKIE_DIR="$HOME/.steam/debian-installation/steamapps/common/Cookie Clicker/res
 if [[ -d "$COOKIE_DIR" ]]; then
   echo "    Installing cookie-clicker-mod-menu..."
   chmod +x "$PROJECTS_ROOT/game-mods/cookie-clicker-mod-menu/install.sh"
-  "$PROJECTS_ROOT/cookie-clicker-mod-menu/install.sh"
+  "$PROJECTS_ROOT/game-mods/cookie-clicker-mod-menu/install.sh"
 else
   echo "    Skipping cookie-clicker-mod-menu (Cookie Clicker Steam mods folder not found)."
 fi

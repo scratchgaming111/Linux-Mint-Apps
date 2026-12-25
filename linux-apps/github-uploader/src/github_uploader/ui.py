@@ -514,6 +514,7 @@ class MainWindow(QMainWindow):
         self.saved_repos_table.setHorizontalHeaderLabels(["Name", "Owner", "URL", "Notes"])
         self.saved_repos_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.saved_repos_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.saved_repos_table.cellDoubleClicked.connect(lambda _r, _c: self._on_use_saved_table_repo())
         sg_layout.addWidget(self.saved_repos_table)
 
         s_btns = QHBoxLayout()
@@ -537,6 +538,7 @@ class MainWindow(QMainWindow):
         self.acct_repos_table.setHorizontalHeaderLabels(["Full Name", "Visibility", "Branch", "Description"])
         self.acct_repos_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.acct_repos_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.acct_repos_table.cellDoubleClicked.connect(lambda _r, _c: self._on_use_acct_table_repo())
         ag_layout.addWidget(self.acct_repos_table)
 
         a_btns = QHBoxLayout()
@@ -544,8 +546,11 @@ class MainWindow(QMainWindow):
         refresh_acct_btn.clicked.connect(self._on_fetch_account_repos)
         use_acct_btn = QPushButton("Use Selected as Target")
         use_acct_btn.clicked.connect(self._on_use_acct_table_repo)
+        open_acct_btn = QPushButton("Open in Browser")
+        open_acct_btn.clicked.connect(self._on_open_acct_table_repo)
         a_btns.addWidget(refresh_acct_btn)
         a_btns.addWidget(use_acct_btn)
+        a_btns.addWidget(open_acct_btn)
         a_btns.addStretch(1)
         ag_layout.addLayout(a_btns)
         layout.addWidget(acct_group)
@@ -1209,7 +1214,22 @@ class MainWindow(QMainWindow):
             self.cancel_btn.setEnabled(False)
             self._append_log(result.message)
             if not dry_run:
-                QMessageBox.information(self, "Upload Complete", result.message)
+                target_url = self._current_target_url()
+                try:
+                    web_url = parse_github_link(target_url).web_url
+                except ValueError:
+                    web_url = ""
+                box = QMessageBox(self)
+                box.setIcon(QMessageBox.Icon.Information)
+                box.setWindowTitle("Upload Complete")
+                box.setText(result.message)
+                open_btn = None
+                if web_url:
+                    open_btn = box.addButton("Open on GitHub", QMessageBox.ButtonRole.ActionRole)
+                box.addButton(QMessageBox.StandardButton.Ok)
+                box.exec()
+                if open_btn is not None and box.clickedButton() is open_btn:
+                    QDesktopServices.openUrl(QUrl(web_url))
 
         def fail_exc(exc: Exception) -> None:
             self.progress_bar.setRange(0, 100)
@@ -1312,18 +1332,57 @@ class MainWindow(QMainWindow):
         return self._preferred_noreply_email()
 
     def _on_use_noreply_email(self) -> None:
-        noreply = self._resolve_or_fetch_noreply_email()
-        if not noreply:
+        cached = self._preferred_noreply_email()
+        if cached and self.cfg.github_user_id:
+            self.git_email_edit.setText(cached)
+            self.cfg.git_user_email = cached
+            self.cfg_mgr.save()
+            self._append_log(f"Updated git user.email to GitHub noreply address: {cached}")
+            return
+
+        token = self.cfg_mgr.get_token()
+        if not token:
+            if cached:
+                self.git_email_edit.setText(cached)
+                self.cfg.git_user_email = cached
+                self.cfg_mgr.save()
+                self._append_log(f"Updated git user.email to GitHub noreply address: {cached}")
+                return
             QMessageBox.information(
                 self,
                 "Verify Token First",
                 "Verify your GitHub API Key or login first so your GitHub noreply email can be detected.",
             )
             return
-        self.git_email_edit.setText(noreply)
-        self.cfg.git_user_email = noreply
-        self.cfg_mgr.save()
-        self._append_log(f"Updated git user.email to GitHub noreply address: {noreply}")
+
+        self.use_noreply_btn.setEnabled(False)
+
+        def task(_log: Callable[[str], None]) -> Any:
+            return GitHubClient(token=token, timeout=8.0).verify_token()
+
+        def done(user: Any) -> None:
+            self.use_noreply_btn.setEnabled(True)
+            self.cfg.github_username = user.login
+            self.cfg.github_user_id = user.user_id
+            self.cfg.github_noreply_email = user.noreply_email
+            noreply = self._preferred_noreply_email()
+            if noreply:
+                self.git_email_edit.setText(noreply)
+                self.cfg.git_user_email = noreply
+                self._append_log(f"Updated git user.email to GitHub noreply address: {noreply}")
+            self.cfg_mgr.save()
+
+        def fail(err: str) -> None:
+            self.use_noreply_btn.setEnabled(True)
+            if cached:
+                self.git_email_edit.setText(cached)
+                self.cfg.git_user_email = cached
+                self.cfg_mgr.save()
+                self._append_log(f"Could not refresh noreply email ({err}); used cached {cached}")
+            else:
+                QMessageBox.warning(self, "Lookup Failed", f"Could not fetch GitHub noreply email: {err}")
+
+        self._run_background(task, done, fail)
 
     def _fix_email_and_retry(self, workspace: Path, noreply: str, branch: str) -> None:
         self.git_email_edit.setText(noreply)
@@ -1403,6 +1462,8 @@ class MainWindow(QMainWindow):
     def _on_clear_token(self) -> None:
         self.cfg_mgr.set_token("")
         self.cfg.github_username = ""
+        self.cfg.github_user_id = 0
+        self.cfg.github_noreply_email = ""
         self.cfg_mgr.save()
         self.token_edit.clear()
         self._update_auth_badge()
@@ -1489,8 +1550,12 @@ class MainWindow(QMainWindow):
         self.cfg.git_user_name = self.git_name_edit.text().strip()
         self.cfg.git_user_email = self.git_email_edit.text().strip()
         self.cfg.default_folder = self.default_dir_edit.text().strip() or DEFAULT_PROJECTS_DIR
+        self.cfg.default_branch = self.branch_edit.text().strip() or "main"
         self.cfg.oauth_client_id = self.oauth_client_edit.text().strip()
-        self.cfg.auth_mode = "system_git" if self.use_system_git_chk.isChecked() else ("pat" if self.cfg_mgr.get_token() else "pat")
+        if self.use_system_git_chk.isChecked():
+            self.cfg.auth_mode = "system_git"
+        elif self.cfg.auth_mode == "system_git":
+            self.cfg.auth_mode = "pat"
         self.cfg_mgr.save()
         self._refresh_source_list()
         self._update_auth_badge()
@@ -1536,6 +1601,12 @@ class MainWindow(QMainWindow):
         self.branch_edit.setText(repo.default_branch)
         self.radio_link.setChecked(True)
         self.tabs.setCurrentIndex(0)
+
+    def _on_open_acct_table_repo(self) -> None:
+        row = self.acct_repos_table.currentRow()
+        if row < 0 or row >= len(self._account_repos):
+            return
+        QDesktopServices.openUrl(QUrl(self._account_repos[row].html_url))
 
     def _append_log(self, msg: str) -> None:
         self.log_console.appendPlainText(msg)

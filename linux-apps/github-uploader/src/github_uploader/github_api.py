@@ -9,6 +9,8 @@ from urllib.parse import quote
 
 import requests
 
+from . import __version__
+
 GITHUB_API_BASE = "https://api.github.com"
 GITHUB_TOKEN_NEW_URL = (
     "https://github.com/settings/tokens/new"
@@ -139,7 +141,7 @@ class GitHubClient:
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         headers = {
             "Accept": "application/vnd.github+json",
-            "User-Agent": "github-uploader/1.0.0",
+            "User-Agent": f"github-uploader/{__version__}",
             "X-GitHub-Api-Version": "2022-11-28",
         }
         if self.token:
@@ -231,22 +233,33 @@ class GitHubClient:
         return ""
 
     def list_repositories(self, limit: int = 100) -> list[RepoInfo]:
-        """List repositories accessible to the authenticated user."""
+        """List repositories accessible to the authenticated user (paginated)."""
         if not self.token:
             raise GitHubApiError("API key / login required to list your repositories.", status_code=401)
-        resp = self._request(
-            "GET",
-            "/user/repos",
-            params={
-                "per_page": min(max(limit, 1), 100),
-                "sort": "updated",
-                "affiliation": "owner,collaborator,organization_member",
-            },
-        )
-        items = resp.json()
-        if not isinstance(items, list):
-            return []
-        return [self._repo_from_json(item) for item in items]
+        remaining = max(int(limit), 1)
+        results: list[RepoInfo] = []
+        page = 1
+        while remaining > 0:
+            per_page = min(remaining, 100)
+            resp = self._request(
+                "GET",
+                "/user/repos",
+                params={
+                    "per_page": per_page,
+                    "page": page,
+                    "sort": "updated",
+                    "affiliation": "owner,collaborator,organization_member",
+                },
+            )
+            items = resp.json()
+            if not isinstance(items, list) or not items:
+                break
+            results.extend(self._repo_from_json(item) for item in items)
+            if len(items) < per_page:
+                break
+            remaining -= len(items)
+            page += 1
+        return results
 
     def inspect_repository(self, owner: str, repo: str) -> RepoInfo | None:
         """Inspect a repository by owner/name. Returns None if 404 Not Found."""
@@ -317,7 +330,7 @@ class GitHubClient:
         try:
             resp = self.session.post(
                 GITHUB_DEVICE_CODE_URL,
-                headers={"Accept": "application/json", "User-Agent": "github-uploader/1.0.0"},
+                headers={"Accept": "application/json", "User-Agent": f"github-uploader/{__version__}"},
                 data={"client_id": cid, "scope": scope},
                 timeout=self.timeout,
             )
@@ -341,7 +354,7 @@ class GitHubClient:
         try:
             resp = self.session.post(
                 GITHUB_DEVICE_TOKEN_URL,
-                headers={"Accept": "application/json", "User-Agent": "github-uploader/1.0.0"},
+                headers={"Accept": "application/json", "User-Agent": f"github-uploader/{__version__}"},
                 data={
                     "client_id": client_id.strip(),
                     "device_code": device_code,

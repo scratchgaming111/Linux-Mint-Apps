@@ -35,23 +35,25 @@ gtk-application-prefer-dark-theme=1
 EOF
 
 # --- GNOME Terminal Tokyo Night Profile ---
-TERM_PROFILE_ID="$(gsettings get org.gnome.Terminal.ProfilesList default | tr -d "'")"
-if [[ -n "$TERM_PROFILE_ID" ]]; then
-  TERM_PATH="/org/gnome/terminal/legacy/profiles:/:$TERM_PROFILE_ID/"
-  gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" visible-name 'Tokyo Night Sapphire'
-  gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" use-theme-colors false
-  gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" use-theme-transparency false
-  gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" use-transparent-background true
-  gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" background-transparency-percent 8
-  gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" background-color 'rgb(26,27,38)'
-  gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" foreground-color 'rgb(192,202,245)'
-  gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" bold-is-bright true
-  gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" cursor-colors-set true
-  gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" cursor-background-color 'rgb(125,207,255)'
-  gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" cursor-foreground-color 'rgb(22,22,30)'
-  gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" use-system-font false
-  gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" font 'JetBrains Mono 11'
-  gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" palette "['rgb(21,22,30)', 'rgb(247,118,142)', 'rgb(158,206,106)', 'rgb(224,175,104)', 'rgb(122,162,247)', 'rgb(187,154,247)', 'rgb(125,207,255)', 'rgb(169,177,214)', 'rgb(65,72,104)', 'rgb(247,118,142)', 'rgb(158,206,106)', 'rgb(224,175,104)', 'rgb(122,162,247)', 'rgb(187,154,247)', 'rgb(125,207,255)', 'rgb(192,202,245)']"
+if gsettings list-schemas | grep -qx 'org.gnome.Terminal.ProfilesList'; then
+  TERM_PROFILE_ID="$(gsettings get org.gnome.Terminal.ProfilesList default | tr -d "'")"
+  if [[ -n "$TERM_PROFILE_ID" ]]; then
+    TERM_PATH="/org/gnome/terminal/legacy/profiles:/:$TERM_PROFILE_ID/"
+    gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" visible-name 'Tokyo Night Sapphire'
+    gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" use-theme-colors false
+    gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" use-theme-transparency false
+    gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" use-transparent-background true
+    gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" background-transparency-percent 8
+    gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" background-color 'rgb(26,27,38)'
+    gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" foreground-color 'rgb(192,202,245)'
+    gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" bold-is-bright true
+    gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" cursor-colors-set true
+    gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" cursor-background-color 'rgb(125,207,255)'
+    gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" cursor-foreground-color 'rgb(22,22,30)'
+    gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" use-system-font false
+    gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" font 'JetBrains Mono 11'
+    gsettings set "org.gnome.Terminal.Legacy.Profile:$TERM_PATH" palette "['rgb(21,22,30)', 'rgb(247,118,142)', 'rgb(158,206,106)', 'rgb(224,175,104)', 'rgb(122,162,247)', 'rgb(187,154,247)', 'rgb(125,207,255)', 'rgb(169,177,214)', 'rgb(65,72,104)', 'rgb(247,118,142)', 'rgb(158,206,106)', 'rgb(224,175,104)', 'rgb(122,162,247)', 'rgb(187,154,247)', 'rgb(125,207,255)', 'rgb(192,202,245)']"
+  fi
 fi
 
 # --- Flatpak Theme & Icon Access ---

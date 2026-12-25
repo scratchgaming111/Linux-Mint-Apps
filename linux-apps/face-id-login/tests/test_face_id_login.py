@@ -13,8 +13,10 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from face_id_login.auth import is_pam_service_allowed
-from face_id_login.camera import list_cameras
+from face_id_login.camera import frame_mean_brightness, is_frame_usable, list_cameras
+from face_id_login.cli import run_list
 from face_id_login.config import AppConfig, FaceProfile, UserStore
+from face_id_login.engine import FaceEngine, YUNET_MODEL_NAME
 from face_id_login.matcher import (
     calibrate_focal_scale,
     cosine_similarity,
@@ -142,6 +144,48 @@ class ConfigAndAuthTests(unittest.TestCase):
         # No duplicate index=1 metadata nodes
         paths = [c.path for c in cams]
         self.assertEqual(len(paths), len(set(paths)))
+
+    def test_frame_brightness_helpers(self) -> None:
+        import numpy as np
+
+        dark = np.zeros((10, 10, 3), dtype=np.uint8)
+        bright = np.full((10, 10, 3), 120, dtype=np.uint8)
+        self.assertEqual(frame_mean_brightness(dark), 0.0)
+        self.assertFalse(is_frame_usable(dark))
+        self.assertFalse(is_frame_usable(None))
+        self.assertAlmostEqual(frame_mean_brightness(bright), 120.0, places=1)
+        self.assertTrue(is_frame_usable(bright))
+
+    def test_engine_yunet_2023mar_regression(self) -> None:
+        import numpy as np
+
+        models_dir = Path(__file__).resolve().parents[1] / "models"
+        self.assertEqual(YUNET_MODEL_NAME, "face_detection_yunet_2023mar.onnx")
+        self.assertTrue((models_dir / YUNET_MODEL_NAME).is_file())
+        engine = FaceEngine(models_dir=models_dir, det_score_threshold=0.65)
+        # Regression: legacy 2022mar throws cv2.error getLayerData on OpenCV 4.10+
+        faces = engine.detect_faces(np.zeros((240, 320, 3), dtype=np.uint8))
+        self.assertEqual(faces, [])
+
+    def test_cli_list_smoke(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = UserStore(base_dir=Path(tmp) / "store")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = run_list(store=store)
+            self.assertEqual(rc, 0)
+            self.assertIn("No Face ID profiles enrolled.", buf.getvalue())
+
+            store.add_profile(FaceProfile.create("Desk", [[0.1, 0.2]], avg_distance_cm=35.0, camera_device="/dev/video0"))
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = run_list(store=store)
+            self.assertEqual(rc, 0)
+            self.assertIn("Desk", buf.getvalue())
+            self.assertIn("/dev/video0", buf.getvalue())
 
 
 class GuiOffscreenTests(unittest.TestCase):

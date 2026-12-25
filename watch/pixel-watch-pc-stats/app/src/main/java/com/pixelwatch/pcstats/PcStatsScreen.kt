@@ -14,7 +14,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,9 +36,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,7 +85,7 @@ import androidx.wear.compose.material.Text
 import androidx.wear.compose.material.TimeText
 import androidx.wear.compose.material.ToggleChip
 import androidx.wear.compose.material.ToggleChipDefaults
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 private val BgBlack = Color(0xFF000000)
@@ -96,6 +95,7 @@ private val CpuBlue = Color(0xFF38BDF8)
 private val RamPurple = Color(0xFFA78BFA)
 private val BatGreen = Color(0xFF34D399)
 private val NetTeal = Color(0xFF2DD4BF)
+private val GpuOrange = Color(0xFFFB923C)
 private val DiskPink = Color(0xFFF472B6)
 private val WarnAmber = Color(0xFFFBBF24)
 private val AlertRed = Color(0xFFF87171)
@@ -107,6 +107,7 @@ fun PcStatsApp(
     onManualRefresh: () -> Unit,
     onCycleInterval: () -> Unit,
     onToggleKeepScreenOn: () -> Unit,
+    onToggleAlerts: () -> Unit,
     onSaveHost: (String) -> Unit,
 ) {
     var editingHost by remember { mutableStateOf(false) }
@@ -180,6 +181,7 @@ fun PcStatsApp(
                     onManualRefresh = onManualRefresh,
                     onCycleInterval = onCycleInterval,
                     onToggleKeepScreenOn = onToggleKeepScreenOn,
+                    onToggleAlerts = onToggleAlerts,
                     onEditHost = { editingHost = true },
                 )
             }
@@ -194,6 +196,16 @@ private fun DashboardPage(
 ) {
     val haptics = LocalHapticFeedback.current
     val stats = state.stats
+
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state.connection, state.lastSuccessMs) {
+        if (state.connection == ConnectionState.OFFLINE && state.lastSuccessMs != null) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                delay(1_000L)
+            }
+        }
+    }
 
     val pulseTransition = rememberInfiniteTransition(label = "livePulse")
     val pulseAlpha by pulseTransition.animateFloat(
@@ -210,6 +222,13 @@ private fun DashboardPage(
         ConnectionState.LIVE -> BatGreen
         ConnectionState.CONNECTING -> WarnAmber
         ConnectionState.OFFLINE -> AlertRed
+    }
+
+    val latencyColor = when {
+        state.latencyMs == null -> MutedText
+        state.latencyMs < 40L -> BatGreen
+        state.latencyMs <= 120L -> WarnAmber
+        else -> AlertRed
     }
 
     val cpuColor = usageColor(stats?.cpuPercent, CpuBlue, 65f, 85f)
@@ -234,7 +253,7 @@ private fun DashboardPage(
 
     val batSub = when {
         stats == null -> ""
-        stats.batteryPlugged == true -> stats.batteryWatts?.let { "⚡${formatGb(it)}W" } ?: "⚡"
+        stats.batteryPlugged == true -> stats.batteryWatts?.takeIf { it > 0f }?.let { "⚡${formatGb(it)}W" } ?: "⚡"
         else -> formatEta(stats.batteryEtaMin) ?: stats.batteryWatts?.let { "${formatGb(it)}W" } ?: ""
     }
 
@@ -255,7 +274,7 @@ private fun DashboardPage(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Host pill with live pulsing dot + latency
+            // Host pill with live pulsing dot + color-coded latency
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
@@ -289,7 +308,8 @@ private fun DashboardPage(
                     Text(
                         text = "${state.latencyMs}ms",
                         fontSize = 9.sp,
-                        color = MutedText,
+                        fontWeight = FontWeight.Medium,
+                        color = latencyColor,
                     )
                 }
             }
@@ -333,11 +353,14 @@ private fun DashboardPage(
                 )
             }
 
-            // Live network speed footer
+            // Live network speed / stale footer
             Text(
                 text = when {
                     state.connection == ConnectionState.OFFLINE && stats == null -> state.host
-                    state.connection == ConnectionState.OFFLINE -> "Stale • tap retry"
+                    state.connection == ConnectionState.OFFLINE -> {
+                        val age = formatAge(state.lastSuccessMs, nowMs)
+                        if (age.isNotEmpty()) "$age • tap retry" else "Stale • tap retry"
+                    }
                     stats != null ->
                         "↓${formatBytesPerSec(stats.netRxBps)} ↑${formatBytesPerSec(stats.netTxBps)} • ${state.intervalSeconds}s"
                     else -> "Tap to refresh"
@@ -381,7 +404,7 @@ private fun HardwarePage(
 
             item {
                 SparklineCard(
-                    title = "History",
+                    title = if (state.peakCpuPercent > 0f) "Peak ${state.peakCpuPercent.roundToInt()}%" else "History",
                     cpuHistory = state.cpuHistory,
                     ramHistory = state.ramHistory,
                 )
@@ -389,7 +412,23 @@ private fun HardwarePage(
 
             if (stats != null && stats.cpuPerCore.isNotEmpty()) {
                 item {
-                    PerCoreBarsCard(cores = stats.cpuPerCore)
+                    PerCoreBarsCard(
+                        cores = stats.cpuPerCore,
+                        freqGhz = stats.cpuFreqGhz,
+                    )
+                }
+            }
+
+            if (stats != null && stats.gpuFreqMhz != null && stats.gpuMaxFreqMhz != null && stats.gpuMaxFreqMhz > 0) {
+                item {
+                    val activeMhz = stats.gpuActFreqMhz ?: stats.gpuFreqMhz
+                    val gpuPct = (activeMhz.toFloat() / stats.gpuMaxFreqMhz.toFloat() * 100f).coerceIn(0f, 100f)
+                    ProgressBarCard(
+                        title = "GPU Clock",
+                        rightText = "${activeMhz}/${stats.gpuMaxFreqMhz}M",
+                        percent = gpuPct,
+                        color = GpuOrange,
+                    )
                 }
             }
 
@@ -399,13 +438,18 @@ private fun HardwarePage(
                         iface = stats.netIface,
                         rxBps = stats.netRxBps,
                         txBps = stats.netTxBps,
+                        wifiSignalDbm = stats.wifiSignalDbm,
+                        wifiBitrateMbps = stats.wifiBitrateMbps,
                         rxHistory = state.netRxHistory,
+                        txHistory = state.netTxHistory,
                     )
                 }
                 item {
+                    val freeSuffix = stats.diskFreeGb?.let { " (${formatGb(it)}G free)" } ?: ""
                     ProgressBarCard(
                         title = "Disk /",
                         rightText = "${formatGb(stats.diskUsedGb)}/${formatGb(stats.diskTotalGb)}G",
+                        subtitle = freeSuffix.trim().ifEmpty { null },
                         percent = stats.diskPercent,
                         color = DiskPink,
                     )
@@ -427,9 +471,13 @@ private fun HardwarePage(
                             if (isNotEmpty()) append(" • ")
                             append("SSD ${it.roundToInt()}°")
                         }
+                        stats.wifiTempC?.let {
+                            if (isNotEmpty()) append(" • ")
+                            append("WiFi ${it.roundToInt()}°")
+                        }
                     }.ifEmpty { "—" }
                     MetricRow(
-                        title = "Temps",
+                        title = state.peakCpuTempC?.let { "Temps (${it.roundToInt()}° pk)" } ?: "Temps",
                         value = tempText,
                         accent = if ((stats.cpuTempC ?: 0f) >= 80f) WarnAmber else CpuBlue,
                     )
@@ -443,14 +491,9 @@ private fun HardwarePage(
                         )
                     }
                 }
-                if (stats.batteryWatts != null) {
+                if (stats.batteryWatts != null || stats.batteryHealthPct != null || stats.batteryCycles != null) {
                     item {
-                        val sign = if (stats.batteryPlugged == true) "+" else "−"
-                        MetricRow(
-                            title = "Power",
-                            value = "$sign${formatGb(stats.batteryWatts)} W",
-                            accent = BatGreen,
-                        )
+                        BatteryDetailsCard(stats = stats)
                     }
                 }
                 if (stats.loadAvg.isNotEmpty()) {
@@ -491,6 +534,7 @@ private fun ProcessesAndControlsPage(
     onManualRefresh: () -> Unit,
     onCycleInterval: () -> Unit,
     onToggleKeepScreenOn: () -> Unit,
+    onToggleAlerts: () -> Unit,
     onEditHost: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -523,6 +567,7 @@ private fun ProcessesAndControlsPage(
                         processes = stats.topCpu,
                         accent = CpuBlue,
                         valueSelector = { it.cpu },
+                        labelSelector = { "${formatGb(it.cpu)}%" },
                     )
                 }
             }
@@ -534,6 +579,9 @@ private fun ProcessesAndControlsPage(
                         processes = stats.topMem,
                         accent = RamPurple,
                         valueSelector = { it.mem },
+                        labelSelector = { proc ->
+                            proc.memMb?.let { formatMb(it) } ?: "${formatGb(proc.mem)}%"
+                        },
                     )
                 }
             }
@@ -562,7 +610,7 @@ private fun ProcessesAndControlsPage(
                         onCycleInterval()
                     },
                     label = { Text("Interval: ${state.intervalSeconds}s", fontSize = 12.sp) },
-                    secondaryLabel = { Text("Tap to cycle 1s / 2s / 5s", fontSize = 10.sp) },
+                    secondaryLabel = { Text("Cycle 1s / 2s / 5s / 10s", fontSize = 10.sp) },
                     colors = ChipDefaults.secondaryChipColors(backgroundColor = CardBg),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -595,6 +643,33 @@ private fun ProcessesAndControlsPage(
             }
 
             item {
+                ToggleChip(
+                    checked = state.alertsEnabled,
+                    onCheckedChange = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onToggleAlerts()
+                    },
+                    label = { Text("Haptic Alerts", fontSize = 12.sp) },
+                    secondaryLabel = { Text("CPU ≥90° or bat ≤15%", fontSize = 9.sp) },
+                    toggleControl = {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(if (state.alertsEnabled) WarnAmber else TrackColor),
+                        )
+                    },
+                    colors = ToggleChipDefaults.toggleChipColors(
+                        checkedStartBackgroundColor = CardBg,
+                        checkedEndBackgroundColor = CardBg,
+                        uncheckedStartBackgroundColor = CardBg,
+                        uncheckedEndBackgroundColor = CardBg,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            item {
                 Chip(
                     onClick = onEditHost,
                     label = { Text("Edit Host", fontSize = 12.sp) },
@@ -614,7 +689,7 @@ private fun ProcessesAndControlsPage(
             item {
                 Text(
                     text = buildString {
-                        append("v2.0")
+                        append("v3.0")
                         stats?.let { append(" • srv v${it.version}") }
                         state.latencyMs?.let { append(" • ${it}ms") }
                     },
@@ -634,7 +709,6 @@ private fun RotaryScrollBox(
     content: @Composable () -> Unit,
 ) {
     val focusRequester = remember { FocusRequester() }
-    val scope = rememberCoroutineScope()
 
     LaunchedEffect(isActive) {
         if (isActive) {
@@ -646,9 +720,7 @@ private fun RotaryScrollBox(
         modifier = Modifier
             .fillMaxSize()
             .onRotaryScrollEvent { event ->
-                scope.launch {
-                    listState.scrollBy(event.verticalScrollPixels)
-                }
+                listState.dispatchRawDelta(event.verticalScrollPixels)
                 true
             }
             .focusRequester(focusRequester)
@@ -779,7 +851,10 @@ private fun SparklineCard(
 }
 
 @Composable
-private fun PerCoreBarsCard(cores: List<Float>) {
+private fun PerCoreBarsCard(
+    cores: List<Float>,
+    freqGhz: Float?,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -791,7 +866,11 @@ private fun PerCoreBarsCard(cores: List<Float>) {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text("Cores", fontSize = 10.sp, color = MutedText)
+            Text(
+                text = freqGhz?.let { "${cores.size}c • ${it}GHz" } ?: "${cores.size} Cores",
+                fontSize = 10.sp,
+                color = MutedText,
+            )
             val peak = cores.maxOrNull()?.roundToInt() ?: 0
             Text("peak $peak%", fontSize = 10.sp, color = CpuBlue, fontWeight = FontWeight.SemiBold)
         }
@@ -830,9 +909,26 @@ private fun NetworkCard(
     iface: String?,
     rxBps: Long,
     txBps: Long,
+    wifiSignalDbm: Int?,
+    wifiBitrateMbps: Float?,
     rxHistory: List<Float>,
+    txHistory: List<Float>,
 ) {
-    val peak = (rxHistory.maxOrNull() ?: 10f).coerceAtLeast(10f)
+    val maxRx = rxHistory.maxOrNull() ?: 0f
+    val maxTx = txHistory.maxOrNull() ?: 0f
+    val peak = maxOf(maxRx, maxTx, 10f)
+    val linkText = buildString {
+        iface?.let { append(it) }
+        wifiSignalDbm?.let {
+            if (isNotEmpty()) append(" ")
+            append("${it}dBm")
+        }
+        wifiBitrateMbps?.let {
+            if (isNotEmpty()) append(" • ")
+            append("${it.roundToInt()}M")
+        }
+    }.ifEmpty { "Net" }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -851,26 +947,73 @@ private fun NetworkCard(
                 color = NetTeal,
             )
             Text(
-                text = iface ?: "Net",
-                fontSize = 10.sp,
-                color = MutedText,
-            )
-            Text(
                 text = "↑ ${formatBytesPerSec(txBps)}",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = CpuBlue,
             )
         }
-        if (rxHistory.size >= 2) {
+        Text(
+            text = linkText,
+            fontSize = 9.sp,
+            color = MutedText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (rxHistory.size >= 2 || txHistory.size >= 2) {
             Spacer(modifier = Modifier.height(5.dp))
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(24.dp),
+                    .height(26.dp),
             ) {
-                drawSeriesWithFill(rxHistory, NetTeal, peak, fillAlpha = 0.2f)
+                drawSeriesWithFill(txHistory, CpuBlue, peak, fillAlpha = 0.12f)
+                drawSeriesWithFill(rxHistory, NetTeal, peak, fillAlpha = 0.22f)
             }
+        }
+    }
+}
+
+@Composable
+private fun BatteryDetailsCard(stats: PcStats) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(CardBg)
+            .padding(horizontal = 11.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("Battery", fontSize = 11.sp, color = MutedText)
+            val powerText = stats.batteryWatts?.let {
+                val sign = if (stats.batteryPlugged == true) "+" else "−"
+                "$sign${formatGb(it)}W"
+            } ?: stats.batteryStatus
+            Text(powerText, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = BatGreen)
+        }
+        val meta = buildString {
+            stats.batteryHealthPct?.let { append("Health ${formatGb(it)}%") }
+            stats.batteryCycles?.let {
+                if (isNotEmpty()) append(" • ")
+                append("${it} cyc")
+            }
+            stats.batteryChargeLimit?.let {
+                if (isNotEmpty()) append(" • ")
+                append("Cap $it%")
+            }
+        }
+        if (meta.isNotEmpty()) {
+            Text(
+                text = meta,
+                fontSize = 9.sp,
+                color = MutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -881,6 +1024,7 @@ private fun ProgressBarCard(
     rightText: String,
     percent: Float,
     color: Color,
+    subtitle: String? = null,
 ) {
     val anim by animateFloatAsState(
         targetValue = (percent / 100f).coerceIn(0f, 1f),
@@ -900,6 +1044,9 @@ private fun ProgressBarCard(
         ) {
             Text(title, fontSize = 11.sp, color = MutedText)
             Text(rightText, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = color)
+        }
+        if (subtitle != null) {
+            Text(subtitle, fontSize = 9.sp, color = MutedText)
         }
         Spacer(modifier = Modifier.height(5.dp))
         Box(
@@ -926,7 +1073,9 @@ private fun ProcessListCard(
     processes: List<ProcessStat>,
     accent: Color,
     valueSelector: (ProcessStat) -> Float,
+    labelSelector: (ProcessStat) -> String,
 ) {
+    val scaleMax = (processes.maxOfOrNull(valueSelector) ?: 10f).coerceAtLeast(10f)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -953,7 +1102,7 @@ private fun ProcessListCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "${formatGb(v)}%",
+                        text = labelSelector(proc),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = accent,
@@ -970,7 +1119,7 @@ private fun ProcessListCard(
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .fillMaxWidth((v / 40f).coerceIn(0.03f, 1f))
+                            .fillMaxWidth((v / scaleMax).coerceIn(0.04f, 1f))
                             .clip(RoundedCornerShape(50))
                             .background(accent),
                     )
@@ -1061,12 +1210,13 @@ private fun HostEditorScreen(
     onCancel: () -> Unit,
 ) {
     var text by remember(currentHost) { mutableStateOf(currentHost) }
+    val error = remember(text) { validateHostInput(text) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(BgBlack)
-            .padding(horizontal = 18.dp, vertical = 18.dp),
+            .padding(horizontal = 18.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -1076,7 +1226,7 @@ private fun HostEditorScreen(
             fontWeight = FontWeight.Bold,
             color = Color.White,
         )
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         BasicTextField(
             value = text,
             onValueChange = { text = it },
@@ -1093,32 +1243,47 @@ private fun HostEditorScreen(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(CardBg)
-                .border(1.dp, CpuBlue.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                .border(
+                    1.dp,
+                    if (error != null) AlertRed.copy(alpha = 0.8f) else CpuBlue.copy(alpha = 0.6f),
+                    RoundedCornerShape(12.dp),
+                )
                 .padding(horizontal = 10.dp, vertical = 8.dp),
         )
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = error ?: "Port defaults to :8765",
+            fontSize = 9.sp,
+            color = if (error != null) AlertRed else MutedText,
+            maxLines = 1,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(
                 onClick = onCancel,
                 colors = ButtonDefaults.secondaryButtonColors(backgroundColor = CardBg),
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(42.dp),
             ) {
                 Text("✕", fontSize = 15.sp, color = Color.White)
             }
             Button(
                 onClick = { onSave(normalizeHost(text)) },
+                enabled = error == null,
                 colors = ButtonDefaults.primaryButtonColors(backgroundColor = CpuBlue),
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(42.dp),
             ) {
                 Text("✓", fontSize = 16.sp, color = BgBlack, fontWeight = FontWeight.Bold)
             }
         }
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Reset",
-            fontSize = 10.sp,
-            color = MutedText,
-            modifier = Modifier.clickable { text = DEFAULT_HOST },
+            text = "Reset to $DEFAULT_HOST",
+            fontSize = 9.sp,
+            color = CpuBlue,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { text = DEFAULT_HOST }
+                .padding(horizontal = 6.dp, vertical = 2.dp),
         )
     }
 }

@@ -551,6 +551,10 @@ class CreateAndTestWidget(QWidget):
             self.start_scan_btn.setEnabled(False)
             return
         self.start_scan_btn.setEnabled(True)
+        active = self.stream.active_device or cfg.camera_device
+        self.live_status_label.setText(
+            f"Camera active ({active}). Center your face and press 'Start Face Setup Scan'."
+        )
         self.timer.start(40)
 
     def start_scan(self) -> None:
@@ -619,11 +623,20 @@ class CreateAndTestWidget(QWidget):
             return
 
         cfg = self.store.load_config()
-        face = engine.detect_primary_face(
-            frame,
-            hfov_deg=cfg.camera_hfov_deg,
-            focal_scale=cfg.focal_scale,
-        )
+        try:
+            face = engine.detect_primary_face(
+                frame,
+                hfov_deg=cfg.camera_hfov_deg,
+                focal_scale=cfg.focal_scale,
+            )
+        except Exception as exc:
+            self.timer.stop()
+            self._mode = "idle"
+            self._sim_active = False
+            self.preview_label.setText(f"Face detection error:\n{exc}")
+            self.live_status_label.setText(f"<span style='color:#fb7185;'>Detection failed: {exc}</span>")
+            self.start_scan_btn.setEnabled(False)
+            return
 
         decision: MatchDecision | None = None
         overlay_text = ""
@@ -637,7 +650,13 @@ class CreateAndTestWidget(QWidget):
                 now = time.monotonic()
                 overlay_text = f"Capturing {len(self._captured_embeddings)}/{self.REQUIRED_SAMPLES}..."
                 if face.score >= 0.72 and (now - self._last_capture_time) >= 0.25:
-                    emb = engine.extract_embedding(frame, face)
+                    try:
+                        emb = engine.extract_embedding(frame, face)
+                    except Exception as exc:
+                        self.live_status_label.setText(
+                            f"<span style='color:#fb7185;'>Embedding error: {exc}</span>"
+                        )
+                        return
                     self._captured_embeddings.append(emb)
                     self._captured_distances.append(face.distance_cm)
                     self._last_capture_time = now
@@ -646,7 +665,13 @@ class CreateAndTestWidget(QWidget):
                         self._finish_scan()
                         return
             elif self._mode == "testing":
-                emb = engine.extract_embedding(frame, face)
+                try:
+                    emb = engine.extract_embedding(frame, face)
+                except Exception as exc:
+                    self.live_status_label.setText(
+                        f"<span style='color:#fb7185;'>Embedding error: {exc}</span>"
+                    )
+                    return
                 profiles = [p for p in self.store.load_profiles() if p.enabled]
                 decision = evaluate_face_match(
                     candidate_embedding=emb,
@@ -981,17 +1006,29 @@ class TestFaceWidget(QWidget):
             f"({'Enabled' if cfg.distance_enabled else 'Disabled'})"
         )
 
-        face = engine.detect_primary_face(
-            frame,
-            hfov_deg=cfg.camera_hfov_deg,
-            focal_scale=cfg.focal_scale,
-        )
+        try:
+            face = engine.detect_primary_face(
+                frame,
+                hfov_deg=cfg.camera_hfov_deg,
+                focal_scale=cfg.focal_scale,
+            )
+        except Exception as exc:
+            self.timer.stop()
+            self._sim_active = False
+            self.preview_label.setText(f"Face detection error:\n{exc}")
+            self.reason_label.setText(f"Detection failed: {exc}")
+            self.sim_btn.setEnabled(False)
+            return
 
         decision: MatchDecision | None = None
         if face is not None:
             self.dist_label.setText(f"Distance from Camera: <b>{face.distance_cm:.1f} cm</b>")
             if profiles:
-                emb = engine.extract_embedding(frame, face)
+                try:
+                    emb = engine.extract_embedding(frame, face)
+                except Exception as exc:
+                    self.reason_label.setText(f"Embedding error: {exc}")
+                    return
                 decision = evaluate_face_match(
                     candidate_embedding=emb,
                     distance_cm=face.distance_cm,
@@ -1389,6 +1426,7 @@ class SettingsWidget(QWidget):
             if abs(val - info["value"]) < 0.005:
                 preset = key
                 break
+        existing_cfg = self.store.load_config()
         cfg = AppConfig(
             enabled=self.master_enable_chk.isChecked(),
             threshold=val,
@@ -1396,6 +1434,7 @@ class SettingsWidget(QWidget):
             distance_enabled=self.dist_enabled_chk.isChecked(),
             min_distance_cm=float(self.min_dist_spin.value()),
             max_distance_cm=float(self.max_dist_spin.value()),
+            camera_hfov_deg=existing_cfg.camera_hfov_deg,
             focal_scale=self._focal_scale,
             camera_device=str(self.cam_combo.currentData() or "auto"),
             auth_timeout_sec=float(self.timeout_spin.value()),

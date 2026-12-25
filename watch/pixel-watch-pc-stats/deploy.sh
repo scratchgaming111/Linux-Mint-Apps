@@ -7,6 +7,15 @@ export JAVA_HOME="${JAVA_HOME:-/home/linux/.local/jdks/jdk-17}"
 export ANDROID_HOME="${ANDROID_HOME:-/home/linux/Android/Sdk}"
 export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
 
+if [[ ! -x "$JAVA_HOME/bin/java" ]] && ! command -v java >/dev/null 2>&1; then
+  echo "ERROR: JDK 17 not found (expected at $JAVA_HOME)." >&2
+  exit 1
+fi
+if [[ ! -d "$ANDROID_HOME" ]]; then
+  echo "ERROR: Android SDK not found at $ANDROID_HOME." >&2
+  exit 1
+fi
+
 PC_IP="$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}')"
 if [[ -z "${PC_IP:-}" ]]; then
   PC_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
@@ -46,4 +55,4 @@ adb -s "$ADB_SERIAL" install -r "$APK_PATH"
 
 echo "==> Launching PC Stats (pointing to $HOST_ARG)..."
 adb -s "$ADB_SERIAL" shell "input keyevent KEYCODE_WAKEUP; am start -W -S -n com.pixelwatch.pcstats/.MainActivity --es host '$HOST_ARG'"
-echo "Done! Start the server on this PC with: ./server/pc_stats_server.py --port $PORT"
+echo "Done! Server service: systemctl --user status pc-stats-server.service"

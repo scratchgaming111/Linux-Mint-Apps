@@ -28,7 +28,7 @@ cp "$ROOT_DIR/packaging/DEBIAN/prerm" "$STAGE_DIR/DEBIAN/prerm"
 cp "$ROOT_DIR/packaging/DEBIAN/postrm" "$STAGE_DIR/DEBIAN/postrm"
 
 cp "$ROOT_DIR/src/face_id_login/"*.py "$STAGE_DIR/usr/lib/face-id-login/face_id_login/"
-cp "$ROOT_DIR/models/face_detection_yunet_2022mar.onnx" "$STAGE_DIR/usr/share/face-id-login/models/"
+cp "$ROOT_DIR/models/face_detection_yunet_2023mar.onnx" "$STAGE_DIR/usr/share/face-id-login/models/"
 cp "$ROOT_DIR/models/face_recognition_sface_2021dec.onnx" "$STAGE_DIR/usr/share/face-id-login/models/"
 
 cp "$ROOT_DIR/packaging/etc/pam.d/face-id-login-app" "$STAGE_DIR/etc/pam.d/face-id-login-app"

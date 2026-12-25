@@ -53,6 +53,32 @@ def list_cameras() -> list[CameraDevice]:
     return devices
 
 
+@dataclass(frozen=True)
+class CameraProbeResult:
+    """Diagnostic status for a discovered V4L2 camera device."""
+
+    device: CameraDevice
+    opened: bool
+    frame_shape: tuple[int, ...] | None = None
+    mean_brightness: float = 0.0
+    error: str = ""
+
+
+def frame_mean_brightness(frame: Any) -> float:
+    """Compute mean pixel brightness (0.0-255.0) for a frame."""
+    if frame is None or getattr(frame, "size", 0) == 0:
+        return 0.0
+    try:
+        return float(frame.mean())
+    except Exception:
+        return 0.0
+
+
+def is_frame_usable(frame: Any, min_brightness: float = 2.0) -> bool:
+    """Return True if a frame is non-empty and not effectively all-black."""
+    return frame is not None and getattr(frame, "size", 0) > 0 and frame_mean_brightness(frame) >= min_brightness
+
+
 def resolve_camera_candidates(preferred: str = "auto") -> list[str]:
     """Return ordered list of camera device paths to try opening."""
     discovered = [cam.path for cam in list_cameras()]
@@ -75,11 +101,19 @@ class CameraStream:
         self.active_device: str | None = None
 
     def open(self) -> tuple[bool, str]:
-        """Try opening the preferred or auto-detected camera device."""
+        """Try opening the preferred or auto-detected camera device.
+
+        In ``auto`` mode, if the first readable camera yields near-black frames
+        (common with unlit IR sensors), prefer a later readable camera with
+        usable brightness while keeping the first camera as fallback.
+        """
         import cv2
 
         self.close()
         candidates = resolve_camera_candidates(self.preferred_device)
+        auto_mode = not self.preferred_device or self.preferred_device == "auto"
+        fallback_dev: str | None = None
+
         for dev in candidates:
             cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
             if not cap or not cap.isOpened():
@@ -89,18 +123,33 @@ class CameraStream:
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-            # Confirm at least one readable frame
-            ok = False
+            sample_frame = None
             for _ in range(5):
                 ret, frame = cap.read()
                 if ret and frame is not None and frame.size > 0:
-                    ok = True
-                    break
-            if ok:
-                self.cap = cap
-                self.active_device = dev
-                return True, dev
+                    sample_frame = frame
+                    if is_frame_usable(frame):
+                        break
+            if sample_frame is not None:
+                if not auto_mode or is_frame_usable(sample_frame):
+                    self.cap = cap
+                    self.active_device = dev
+                    return True, dev
+                if fallback_dev is None:
+                    fallback_dev = dev
             cap.release()
+
+        if fallback_dev is not None:
+            cap = cv2.VideoCapture(fallback_dev, cv2.CAP_V4L2)
+            if cap and cap.isOpened():
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+                self.cap = cap
+                self.active_device = fallback_dev
+                return True, fallback_dev
+            if cap:
+                cap.release()
 
         return False, "No working camera found (check /dev/video* permissions or close other camera apps)."
 
@@ -133,3 +182,33 @@ class CameraStream:
 
     def __exit__(self, *_args: Any) -> None:
         self.close()
+
+
+def probe_cameras() -> list[CameraProbeResult]:
+    """Open each discovered camera briefly and report shape and average brightness."""
+    results: list[CameraProbeResult] = []
+    for dev in list_cameras():
+        with CameraStream(preferred_device=dev.path) as stream:
+            ok, info = stream.open()
+            if not ok or stream.active_device != dev.path:
+                results.append(CameraProbeResult(device=dev, opened=False, error=info))
+                continue
+            last_frame = None
+            for _ in range(5):
+                frame = stream.read_bgr()
+                if frame is not None:
+                    last_frame = frame
+            if last_frame is None:
+                results.append(
+                    CameraProbeResult(device=dev, opened=False, error="Camera opened but returned no frames.")
+                )
+            else:
+                results.append(
+                    CameraProbeResult(
+                        device=dev,
+                        opened=True,
+                        frame_shape=tuple(int(x) for x in last_frame.shape),
+                        mean_brightness=round(frame_mean_brightness(last_frame), 1),
+                    )
+                )
+    return results

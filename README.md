@@ -1,6 +1,6 @@
 # Linux-Mint-Apps
 
-Collection of 16 projects in `/home/linux/Projects`, organized into 4 category folders.
+Collection of 18 projects in `/home/linux/Projects`, organized into 4 category folders.
 
 ## Included Projects
 
@@ -26,6 +26,8 @@ Collection of 16 projects in `/home/linux/Projects`, organized into 4 category f
 - **vivobook_sound_fix** — ASUS Vivobook S14 Flip (`TP3407SA`) speaker audio fix (Rust TAS2781 I2C configurator, diagnostic CLI, and systemd/sleep hooks)
 
 ### `watch/`
+- **pixel-watch-google-clicker** — Endless idle clicker game for Google Pixel Watch 5 (Wear OS)
+- **pixel-watch-pc-stats** — Wear OS live PC stats companion dashboard for Google Pixel Watch 5
 - **pixel-watch-stocks** — Standalone Wear OS live stock tracker app for Google Pixel Watch 5 (with intraday sparklines, Tile, and multi-provider `.env` failover)
 
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/P5O62AWNJ3)

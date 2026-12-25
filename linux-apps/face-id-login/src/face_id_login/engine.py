@@ -9,7 +9,7 @@ from typing import Any
 from . import DEFAULT_HFOV_DEG
 from .matcher import estimate_distance_cm, normalize_vector
 
-YUNET_MODEL_NAME = "face_detection_yunet_2022mar.onnx"
+YUNET_MODEL_NAME = "face_detection_yunet_2023mar.onnx"
 SFACE_MODEL_NAME = "face_recognition_sface_2021dec.onnx"
 
 
@@ -24,7 +24,8 @@ def find_models_dir() -> Path:
         if (path / YUNET_MODEL_NAME).is_file() and (path / SFACE_MODEL_NAME).is_file():
             return path
     raise FileNotFoundError(
-        f"ONNX face models not found. Looked in: {', '.join(str(p) for p in candidates)}"
+        f"ONNX face models ({YUNET_MODEL_NAME}, {SFACE_MODEL_NAME}) not found. "
+        f"Looked in: {', '.join(str(p) for p in candidates)}"
     )
 
 

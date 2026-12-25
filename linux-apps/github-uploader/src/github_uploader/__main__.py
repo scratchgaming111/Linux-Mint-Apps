@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import shutil
 import sys
 
 from . import __version__
 from .config import ConfigManager
-from .git_engine import UploadRequest, build_preview_commands, execute_upload
-from .github_api import GitHubClient
+from .git_engine import (
+    EmailPrivacyError,
+    RemoteRejectedError,
+    UploadError,
+    UploadRequest,
+    build_preview_commands,
+    execute_upload,
+)
+from .github_api import GitHubApiError, GitHubClient
 from .recommender import recommend_repo_setup
 
 
@@ -25,14 +33,39 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Run headless CLI upload instead of launching the desktop GUI.",
     )
     parser.add_argument(
+        "--status",
+        action="store_true",
+        help="Print current auth mode, folders, saved repos, and system git diagnostics.",
+    )
+    parser.add_argument(
+        "--list-repos",
+        action="store_true",
+        help="List GitHub repositories accessible to the saved API token.",
+    )
+    parser.add_argument(
         "--folder",
         action="append",
         default=[],
         help="Folder to upload (can be passed multiple times). Defaults to configured source folders.",
     )
     parser.add_argument("--repo", default="", help="Target GitHub repository URL or owner/repo.")
-    parser.add_argument("--branch", default="", help="Target branch (default: main).")
+    parser.add_argument("--branch", default="", help="Target branch (default: configured branch / main).")
     parser.add_argument("--message", default="first commit", help="Git commit message.")
+    parser.add_argument(
+        "--pull-rebase",
+        action="store_true",
+        help="Fetch and rebase onto remote branch before pushing if it already exists.",
+    )
+    parser.add_argument(
+        "--include-deb",
+        action="store_true",
+        help="Include *.deb build packages instead of ignoring them.",
+    )
+    parser.add_argument(
+        "--no-env-exclude",
+        action="store_true",
+        help="Do not automatically exclude .env files or generate ENV_SETUP.md.",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print commands without modifying or pushing.")
     parser.add_argument(
         "--recommend",
@@ -47,12 +80,57 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _run_cli(args: argparse.Namespace) -> int:
-    cfg_mgr = ConfigManager()
+def _print_status(cfg_mgr: ConfigManager) -> int:
     cfg = cfg_mgr.config
-    folders = [Path(f) for f in args.folder] if args.folder else [Path(f) for f in cfg.source_folders]
+    token = cfg_mgr.get_token()
+    backend = "libsecret keyring" if cfg_mgr.secrets.keyring_available else "local config (0600)"
+    print(f"GitHub Uploader v{__version__}")
+    print(f"Config Path   : {cfg_mgr.config_path}")
+    print(f"Auth Mode     : {cfg.auth_mode} | Token: {'saved' if token else 'none'} ({backend})")
+    if cfg.github_username:
+        print(f"GitHub User   : @{cfg.github_username} (noreply: {cfg.github_noreply_email or 'unknown'})")
+    print(f"Git Identity  : {cfg.git_user_name or '(unset)'} <{cfg.git_user_email or '(unset)'}>")
+    print(f"Default Branch: {cfg.default_branch} | Exclude .env: {cfg.exclude_env_files} | Include .deb: {cfg.include_deb_files}")
+    print(f"Source Folders ({len(cfg.source_folders)}):")
+    for folder in cfg.source_folders:
+        exists = "ok" if Path(folder).is_dir() else "missing"
+        print(f"  - {folder} [{exists}]")
+    print(f"Saved Repos ({len(cfg.saved_repos)}):")
+    for repo in cfg.saved_repos:
+        print(f"  - {repo.name or repo.url}: {repo.url}")
+    ssh_keys = list((Path.home() / ".ssh").glob("*.pub")) if (Path.home() / ".ssh").is_dir() else []
+    print(f"System Tools  : git={'yes' if shutil.which('git') else 'no'} | gh={'yes' if shutil.which('gh') else 'no'} | ssh_pub_keys={len(ssh_keys)}")
+    return 0
 
-    rec = recommend_repo_setup(folders, include_deb_files=cfg.include_deb_files)
+
+def _run_cli(args: argparse.Namespace, cfg_mgr: ConfigManager | None = None) -> int:
+    cfg_mgr = cfg_mgr or ConfigManager()
+    cfg = cfg_mgr.config
+
+    if args.status:
+        return _print_status(cfg_mgr)
+
+    token = cfg_mgr.get_token()
+    if args.list_repos:
+        if not token:
+            print("Error: --list-repos requires a saved GitHub API token.", file=sys.stderr)
+            return 1
+        try:
+            repos = GitHubClient(token=token).list_repositories(limit=200)
+        except GitHubApiError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        for repo in repos:
+            vis = "private" if repo.private else "public"
+            print(f"- {repo.full_name} [{vis}] ({repo.default_branch}) {repo.clone_url}")
+        print(f"Total: {len(repos)} repository(ies)")
+        return 0
+
+    folders = [Path(f) for f in args.folder] if args.folder else [Path(f) for f in cfg.source_folders]
+    include_deb = bool(args.include_deb or cfg.include_deb_files)
+    exclude_env = False if args.no_env_exclude else cfg.exclude_env_files
+
+    rec = recommend_repo_setup(folders, include_deb_files=include_deb)
     if args.recommend:
         print(f"Recommended Repo Name : {rec.repo_name}")
         print(f"Recommended Visibility: {'Private' if rec.private else 'Public'}")
@@ -66,19 +144,22 @@ def _run_cli(args: argparse.Namespace) -> int:
             print(f"  ! {warn}")
         return 0
 
-    token = cfg_mgr.get_token()
     target_url = args.repo or cfg.selected_repo_url
-    if args.create_repo:
+    if args.create_repo and not args.dry_run:
         if not token:
             print("Error: --create-repo requires a saved GitHub API token.", file=sys.stderr)
             return 1
-        info = GitHubClient(token=token).create_repository(
-            rec.repo_name,
-            description=rec.description,
-            private=rec.private,
-            auto_init=False,
-            topics=rec.topics,
-        )
+        try:
+            info = GitHubClient(token=token).create_repository(
+                rec.repo_name,
+                description=rec.description,
+                private=rec.private,
+                auto_init=False,
+                topics=rec.topics,
+            )
+        except GitHubApiError as exc:
+            print(f"Error creating repository: {exc}", file=sys.stderr)
+            return 1
         target_url = info.clone_url
         print(f"Created repository: {info.html_url}")
 
@@ -95,17 +176,32 @@ def _run_cli(args: argparse.Namespace) -> int:
         git_user_name=cfg.git_user_name,
         git_user_email=cfg.git_user_email,
         github_username=cfg.github_username,
-        token=token,
+        token="" if cfg.auth_mode == "system_git" else token,
+        pull_if_remote_exists=bool(args.pull_rebase),
         dry_run=args.dry_run,
-        exclude_env_files=cfg.exclude_env_files,
-        generate_env_guide=cfg.exclude_env_files,
+        exclude_env_files=exclude_env,
+        generate_env_guide=exclude_env,
     )
     if args.dry_run:
         for cmd in build_preview_commands(req):
             print(cmd)
         return 0
 
-    res = execute_upload(req, log=print)
+    try:
+        res = execute_upload(req, log=print)
+    except EmailPrivacyError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        if cfg.github_noreply_email:
+            print(f"Tip: Set git user.email to {cfg.github_noreply_email} and amend unpushed commits.", file=sys.stderr)
+        return 1
+    except RemoteRejectedError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        print("Tip: Re-run with --pull-rebase to sync with the remote branch before pushing.", file=sys.stderr)
+        return 1
+    except UploadError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
     print(res.message)
     return 0 if res.success else 1
 
@@ -113,7 +209,7 @@ def _run_cli(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
-    if args.cli or args.recommend or args.dry_run:
+    if args.cli or args.recommend or args.dry_run or args.status or args.list_repos or args.create_repo:
         return _run_cli(args)
 
     from .ui import run_gui
