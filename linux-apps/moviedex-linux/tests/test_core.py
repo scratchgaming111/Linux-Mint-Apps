@@ -147,6 +147,16 @@ class TestTMDBAndTheme(unittest.TestCase):
         finally:
             os.environ.pop("TMDB_API_KEY", None)
 
+    def test_env_manager_source_label(self) -> None:
+        from unittest.mock import patch
+
+        from moviedex_linux.config import resolve_tmdb_api_key
+
+        with patch("moviedex_linux.config._lookup_env_manager", return_value=("fake-em-key", "Env Manager (TMDB_API_KEY)")):
+            val, src = resolve_tmdb_api_key("")
+            self.assertEqual(val, "fake-em-key")
+            self.assertEqual(src, "Env Manager (TMDB_API_KEY)")
+
     def test_libmpv_probe(self) -> None:
         self.assertIsInstance(is_libmpv_available(), bool)
 

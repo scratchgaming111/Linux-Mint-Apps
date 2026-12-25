@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from . import APP_NAME, __version__
-from .config import load_tmdb_api_key
+from .config import resolve_tmdb_api_key
 from .db import Database
 from .library import scan_folder
 from .mpv_player import is_libmpv_available
@@ -32,12 +32,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.status:
         db = Database()
         s = db.stats()
-        key_ok = bool(load_tmdb_api_key(db.get_setting("tmdb_api_key", "")))
+        key_val, key_src = resolve_tmdb_api_key(db.get_setting("tmdb_api_key", ""))
         print(f"App:        {APP_NAME} Linux v{__version__}")
         print("Architecture: Native desktop (zero localhost server)")
         print(f"libmpv2:    {'OK' if is_libmpv_available() else 'missing'}")
         print(f"yt-dlp:     {shutil.which('yt-dlp') or 'missing'}")
-        print(f"TMDB key:   {'configured' if key_ok else 'not set (demo mode)'}")
+        print(f"TMDB key:   {'configured via ' + key_src if key_val else 'not set (demo mode)'}")
         print(f"Database:   {db.path}")
         print(f"Stats:      {s}")
         db.close()

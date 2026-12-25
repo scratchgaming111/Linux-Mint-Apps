@@ -32,7 +32,7 @@ from PyQt6.QtWidgets import (
 )
 
 from . import APP_NAME, __version__
-from .config import default_videos_dir, load_tmdb_api_key
+from .config import default_videos_dir, load_tmdb_api_key, resolve_tmdb_api_key
 from .db import Database
 from .detail_dialog import DetailDialog
 from .image_cache import ImageCache
@@ -56,7 +56,7 @@ class MainWindow(QMainWindow):
         self._movies_loaded = False
         self._tv_loaded = False
 
-        api_key = load_tmdb_api_key(self.db.get_setting("tmdb_api_key", ""))
+        api_key, self._key_source = resolve_tmdb_api_key(self.db.get_setting("tmdb_api_key", ""))
         region = self.db.get_setting("tmdb_region", "US")
         self.tmdb = TMDBClient(self.db, api_key=api_key, region=region)
 
@@ -956,7 +956,10 @@ class MainWindow(QMainWindow):
         btn_row.addStretch()
         form.addRow("", btn_row)
 
-        self.key_status_lbl = QLabel("Get a free key at themoviedb.org → Settings → API, or set TMDB_API_KEY in ~/.config/moviedex-linux/.env.")
+        self.key_status_lbl = QLabel(
+            f"Active key source: {self._key_source}. "
+            "Supports Settings, TMDB_API_KEY env var, Env Manager global vault, or ~/.config/moviedex-linux/.env."
+        )
         self.key_status_lbl.setObjectName("MutedText")
         self.key_status_lbl.setWordWrap(True)
         form.addRow("", self.key_status_lbl)
@@ -998,12 +1001,13 @@ class MainWindow(QMainWindow):
         region = str(self.region_combo.currentData() or "US")
         self.db.set_setting("tmdb_api_key", raw_key)
         self.db.set_setting("tmdb_region", region)
-        resolved = load_tmdb_api_key(raw_key)
+        resolved, source = resolve_tmdb_api_key(raw_key)
+        self._key_source = source
         self.tmdb = TMDBClient(self.db, api_key=resolved, region=region)
         self._refresh_tmdb_badge()
         self._movies_loaded = False
         self._tv_loaded = False
-        self.key_status_lbl.setText("Saved! Catalog will refresh next time you open Movies or TV Shows.")
+        self.key_status_lbl.setText(f"Saved! Active source: {source}. Reloading catalog…")
         self._load_catalog("movie")
 
     def _test_tmdb_key(self) -> None:

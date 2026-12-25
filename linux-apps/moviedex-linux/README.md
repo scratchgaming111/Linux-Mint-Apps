@@ -33,12 +33,12 @@ A **100% native Linux Mint / Ubuntu `.deb` desktop application** inspired by [ko
 ./build-deb.sh
 ```
 
-Output: `dist/moviedex-linux_1.0.0_all.deb`
+Output: `dist/moviedex-linux_1.0.1_all.deb`
 
 ### Install on Linux Mint / Ubuntu
 
 ```bash
-sudo apt install ./dist/moviedex-linux_1.0.0_all.deb
+sudo apt install ./dist/moviedex-linux_1.0.1_all.deb
 ```
 
 ### Run
@@ -53,7 +53,7 @@ moviedex-linux --play file.mp4 # Play directly in embedded libmpv2
 ## TMDB API Key Setup (Optional)
 
 1. Create a free API key at [themoviedb.org](https://www.themoviedb.org/settings/api).
-2. Paste it in **Settings → TMDB API Key** and click **Save & Reload Catalog**, **or** put `TMDB_API_KEY=...` in `~/.config/moviedex-linux/.env` (see `.env.example`).
+2. Store `TMDB_API_KEY` as a **global key in Env Manager** (automatically detected with zero duplication), paste it in **Settings → TMDB API Key**, **or** put `TMDB_API_KEY=...` in `~/.config/moviedex-linux/.env` (see `.env.example`).
 
 ## Run Tests
 
