@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Disk Scope
+GenericName=Storage & Duplicate Cleaner
+Comment=Visualize disk usage, find exact duplicate files, and clean safe caches
+Exec=/usr/bin/disk-scope
+Icon=disk-scope
+Terminal=false
+Type=Application
+Categories=Projects;System;
+Keywords=disk;storage;treemap;duplicates;cleanup;cache;space;trash;
+StartupNotify=true

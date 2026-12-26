@@ -1,0 +1,12 @@
+Package: disk-scope
+Version: 1.0.0
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.10), python3-pyqt6
+Maintainer: linux <linux@localhost>
+Description: Visual storage analyzer, duplicate finder, and safe cache cleaner
+ Native dark-themed PyQt6 desktop app and CLI for exploring disk usage with
+ an interactive treemap, category breakdowns, largest-files list, fast
+ 3-stage SHA-256 duplicate finder, safe user cache cleaner, and XDG Trash
+ integration — completely offline with no local servers.
