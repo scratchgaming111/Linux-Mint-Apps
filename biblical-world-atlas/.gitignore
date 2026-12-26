@@ -1,5 +1,0 @@
-# Cached upstream clones used only by scripts/build_data.py
-raw_data/
-build/
-__pycache__/
-*.pyc
