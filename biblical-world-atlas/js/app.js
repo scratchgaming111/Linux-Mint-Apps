@@ -16,7 +16,7 @@ const state = {
   activeCategories: new Set(Object.keys(CATEGORY_META)),
   testament: "all",
   book: "all",
-  minVerses: 1,
+  minVerses: 0,
   eraId: "none",
   journeyId: null,
   journeyStopIdx: 0,
