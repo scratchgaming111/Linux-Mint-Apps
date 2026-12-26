@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Clip Vault
+GenericName=Encrypted Clipboard Manager
+Comment=Offline encrypted clipboard history, secret auto-expiry, and snippets
+Exec=/usr/bin/clip-vault
+Icon=clip-vault
+Terminal=false
+Type=Application
+Categories=Projects;Utility;
+Keywords=clipboard;history;snippets;encrypted;vault;offline;
+StartupNotify=true

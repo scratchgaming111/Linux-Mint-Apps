@@ -419,8 +419,7 @@ def convert_image(src: Path, dst: Path, opts: ConvertOptions) -> Path:
             save_kwargs["exif"] = raw.info["exif"]
 
         if opts.strip_metadata:
-            clean = Image.new(img.mode, img.size)
-            clean.putdata(list(img.getdata()))
+            clean = Image.frombytes(img.mode, img.size, img.tobytes())
             img = clean
 
         img.save(dst, format=fmt, **save_kwargs)
@@ -512,5 +511,7 @@ def convert_file(
             progress_cb(100.0)
         return dst
     finally:
+        if proc.stdout is not None:
+            proc.stdout.close()
         if proc.poll() is None:
             proc.kill()

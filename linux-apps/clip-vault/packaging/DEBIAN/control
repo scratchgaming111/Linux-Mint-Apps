@@ -1,0 +1,13 @@
+Package: clip-vault
+Version: 1.0.0
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.10), python3-pyqt6, python3-cryptography
+Maintainer: linux <linux@localhost>
+Description: Offline encrypted clipboard history and snippet manager
+ Native dark-themed PyQt6 desktop app, system tray tool, and CLI storing
+ clipboard text and image history in a Fernet-encrypted SQLite vault.
+ Supports optional PBKDF2-SHA256 master password lock, automatic secret
+ detection with TTL expiration, pinning, tags, and encrypted snippets —
+ completely offline with no local servers or sockets.
