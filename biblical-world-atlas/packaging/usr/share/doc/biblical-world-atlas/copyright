@@ -1,0 +1,29 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: biblical-world-atlas
+Source: https://www.openbible.info/geo/
+
+Files: *
+Copyright: 2026 Biblical World Atlas contributors
+License: MIT
+
+Files: data/places.json data/geometries.geojson data/sources.json
+Copyright: OpenBible.info / Nathan Sanders
+License: CC-BY-4.0
+ Bible Geocoding Data by OpenBible.info is licensed under CC BY 4.0,
+ with selected geometric shapes derived from OpenStreetMap (ODbL 1.0).
+
+Files: data/eras/*
+Copyright: André Ourednik (historical-basemaps)
+License: GPL-3.0+
+
+Files: vendor/leaflet/*
+Copyright: Vladimir Agafonkin / Leaflet contributors
+License: BSD-2-Clause
+
+Files: vendor/three/*
+Copyright: Three.js authors
+License: MIT
+
+Files: vendor/topojson-client.min.js
+Copyright: Mike Bostock / TopoJSON contributors
+License: ISC

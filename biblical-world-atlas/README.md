@@ -17,6 +17,27 @@ python3 server.py --port 8090
 
 Your browser will open automatically to `http://127.0.0.1:8090/`.
 
+## Debian / Linux Mint `.deb` Package
+
+Build the package:
+
+```bash
+./build-deb.sh
+```
+
+This creates `dist/biblical-world-atlas_1.0.0_all.deb`.
+
+Install / remove:
+
+```bash
+sudo apt install ./dist/biblical-world-atlas_1.0.0_all.deb
+biblical-world-atlas          # launch (reuses existing server if already running)
+biblical-world-atlas --stop   # stop background server
+sudo apt remove biblical-world-atlas
+```
+
+The package also installs a desktop menu entry (**Biblical World Atlas** under Education/Geography) with a right-click action to stop the background server.
+
 ## What's Included
 
 ### 1. Interactive 2D Atlas (`1`)

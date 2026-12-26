@@ -1,0 +1,19 @@
+Package: biblical-world-atlas
+Version: 1.0.0
+Section: education
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.10), xdg-utils
+Maintainer: linux <linux@localhost>
+Homepage: https://www.openbible.info/geo/
+Description: Interactive 2D/3D Biblical World Atlas & 3D Structures Studio
+ Offline-capable dark-themed interactive atlas mapping 1,342 biblical places
+ (1,335 geocoded), 1,501 geographic geometries (rivers, seas, valleys, regions),
+ 9 historical empire overlays (2000 BC to 100 AD), the Twelve Tribes of Israel,
+ and 9 animated biblical journeys on both a Leaflet 2D map and Three.js 3D globe.
+ .
+ Also includes an interactive 3D Biblical Structures Studio featuring
+ procedurally modeled reconstructions of Solomon's Temple, the Tabernacle,
+ Noah's Ark, Herod's Second Temple, the Tower of Babel, the Ark of the Covenant,
+ Ezekiel's Visionary Temple, the New Jerusalem, and the Golden Lampstand (Menorah)
+ with cutaway views, scripture hotspot pins, and cubit/metric/imperial units.

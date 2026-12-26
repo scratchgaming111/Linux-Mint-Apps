@@ -1,0 +1,16 @@
+[Desktop Entry]
+Name=Biblical World Atlas
+GenericName=Interactive 2D/3D Bible Atlas
+Comment=Interactive 2D/3D world map, historical empires, journeys, and 3D biblical structures
+Exec=/usr/bin/biblical-world-atlas
+Icon=biblical-world-atlas
+Terminal=false
+Type=Application
+Categories=Education;Geography;Science;
+Keywords=bible;atlas;map;3d;globe;temple;tabernacle;noah;history;geography;
+StartupNotify=true
+Actions=StopServer;
+
+[Desktop Action StopServer]
+Name=Stop Background Atlas Server
+Exec=/usr/bin/biblical-world-atlas --stop
