@@ -1,0 +1,13 @@
+Package: media-forge
+Version: 1.0.0
+Section: video
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.10), python3-pyqt6, python3-pil, ffmpeg
+Maintainer: linux <linux@localhost>
+Description: Offline batch video, audio, and image converter
+ Native dark-themed PyQt6 desktop app and CLI wrapping ffmpeg and Pillow.
+ Supports drag-and-drop queues, H.264/H.265/VP9 video compression, target
+ file-size encoding, palette GIF generation, audio extraction and loudness
+ normalization, batch image conversion/resizing, trimming, and metadata
+ stripping — completely offline with no local servers.
