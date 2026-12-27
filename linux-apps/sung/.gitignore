@@ -10,3 +10,11 @@ dist/
 *.deb
 *.buildinfo
 *.changes
+*.apk
+
+# Android / Gradle build outputs
+android/.gradle/
+android/local.properties
+android/*/build/
+android/build/
+
