@@ -244,7 +244,8 @@ object SungCatalog {
                 val r = panelContents.optJSONObject(i)
                     ?.optJSONObject("playlistPanelVideoRenderer") ?: continue
                 val vid = r.optString("videoId").takeIf { it.isNotBlank() } ?: continue
-                val title = runsText(r.optJSONObject("title")).ifBlank { continue }
+                val title = runsText(r.optJSONObject("title"))
+                if (title.isBlank()) continue
                 val byline = r.optJSONObject("longBylineText")?.optJSONArray("runs")
                     ?: r.optJSONObject("shortBylineText")?.optJSONArray("runs")
                 val (artist, artistId, album, albumId) = parseByline(byline)
