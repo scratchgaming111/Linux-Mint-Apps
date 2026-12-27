@@ -1,0 +1,12 @@
+# Cloned upstream source (use ./update-upstream.sh or git clone)
+upstream/
+
+# Downloaded release archives & wheels
+vendor/
+
+# Build & Debian package artifacts
+build/
+dist/
+*.deb
+*.buildinfo
+*.changes
