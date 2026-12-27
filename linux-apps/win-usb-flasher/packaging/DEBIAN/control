@@ -1,0 +1,15 @@
+Package: win-usb-flasher
+Version: 1.0.0
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3, python3-pyqt6, parted, dosfstools, wimtools, rsync, pkexec, udisks2, util-linux, 7zip
+Recommends: grub-pc-bin, ntfs-3g
+Maintainer: Linux User <linux@localhost>
+Description: Dedicated Windows installation ISO to USB flasher
+ WinUSB Flasher creates bootable Windows 10 and Windows 11 installation USB
+ drives from official .iso images. Supports UEFI (GPT + FAT32, Secure Boot
+ compatible) and Legacy BIOS (MBR + FAT32), automatically splits oversized
+ install.wim files (> 4 GiB) into install.swm chunks via wimtools, verifies
+ boot files after flashing, and offers an optional Windows 11 hardware check
+ bypass.

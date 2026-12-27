@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=WinUSB Flasher
+GenericName=Windows USB Installer Creator
+Comment=Flash Windows 10/11 installation ISOs to a bootable USB drive
+Exec=win-usb-flasher %f
+Icon=win-usb-flasher
+Terminal=false
+Categories=Utility;System;
+Keywords=windows;iso;usb;flash;bootable;installer;uefi;
+MimeType=application/x-cd-image;
+StartupNotify=true
+StartupWMClass=win-usb-flasher

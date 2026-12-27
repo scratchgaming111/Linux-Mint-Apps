@@ -1,0 +1,370 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ISO_PATH=""
+DEVICE=""
+PART_STYLE="GPT"
+LABEL="WININSTALL"
+BYPASS_WIN11=0
+FAT32_MAX_BYTES=4294967295
+SPLIT_SIZE_MB=3800
+
+err() {
+    echo "[ERROR] $*" >&2
+    echo "[ERROR] $*"
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --iso)
+            ISO_PATH="${2:-}"
+            shift 2
+            ;;
+        --device)
+            DEVICE="${2:-}"
+            shift 2
+            ;;
+        --style)
+            PART_STYLE="${2:-GPT}"
+            shift 2
+            ;;
+        --label)
+            LABEL="${2:-WININSTALL}"
+            shift 2
+            ;;
+        --bypass-win11-reqs)
+            BYPASS_WIN11=1
+            shift 1
+            ;;
+        *)
+            err "Unknown argument: $1"
+            exit 2
+            ;;
+    esac
+done
+
+PART_STYLE="$(echo "$PART_STYLE" | tr '[:lower:]' '[:upper:]')"
+if [[ "$PART_STYLE" != "GPT" && "$PART_STYLE" != "MBR" ]]; then
+    err "--style must be GPT or MBR."
+    exit 2
+fi
+
+if [[ -z "$ISO_PATH" || ! -f "$ISO_PATH" ]]; then
+    err "A valid --iso file is required."
+    exit 2
+fi
+
+if [[ -z "$DEVICE" || ! "$DEVICE" =~ ^/dev/(sd[a-z]+|hd[a-z]+|vd[a-z]+|mmcblk[0-9]+)$ || ! -b "$DEVICE" ]]; then
+    err "A valid, safe whole-disk --device block device is required (got: '${DEVICE}')."
+    exit 2
+fi
+
+# Sanitize FAT32 volume label (max 11 uppercase ASCII chars)
+CLEAN_LABEL="$(printf '%s' "$LABEL" | tr '[:lower:]' '[:upper:]' | tr -cd 'A-Z0-9_-' | cut -c1-11)"
+if [[ -z "$CLEAN_LABEL" ]]; then
+    CLEAN_LABEL="WININSTALL"
+fi
+
+# Safety guard 1: whole disk only, never a partition
+DEV_BASE="$(basename "$DEVICE")"
+if [[ -e "/sys/class/block/${DEV_BASE}/start" ]]; then
+    err "$DEVICE is a partition; whole disk required."
+    exit 2
+fi
+
+# Safety guard 2: refuse internal/virtual device classes
+if [[ "$DEV_BASE" =~ ^(loop|zram|ram|dm-|sr|nvme|mtdblock|nbd) ]]; then
+    err "Refusing to modify disallowed device type: $DEVICE"
+    exit 3
+fi
+
+# Safety guard 3: require USB transport or removable disk
+DEV_TRAN="$(lsblk -dno TRAN "$DEVICE" 2>/dev/null | head -n 1 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+DEV_RM="$(lsblk -dno RM "$DEVICE" 2>/dev/null | head -n 1 | tr -d '[:space:]')"
+if [[ "$DEV_TRAN" != "usb" && "$DEV_RM" != "1" ]]; then
+    err "Refusing to modify non-USB, non-removable disk: $DEVICE (tran='${DEV_TRAN:-none}', rm='${DEV_RM:-0}')"
+    exit 3
+fi
+
+# Safety guard 4: refuse disks containing critical system mountpoints
+if lsblk -lno MOUNTPOINTS "$DEVICE" 2>/dev/null | grep -Eq '^/(boot(/efi)?|home|usr|var|etc|opt|srv|snap)?$'; then
+    err "Refusing to modify disk containing system mountpoints: $DEVICE"
+    exit 3
+fi
+
+for tool in parted mkfs.vfat mount umount rsync lsblk wipefs; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        err "Required tool not found: $tool"
+        exit 5
+    fi
+done
+
+WORKDIR="$(mktemp -d /tmp/win-usb-flasher.XXXXXX)"
+ISO_MNT="$WORKDIR/iso"
+USB_MNT="$WORKDIR/usb"
+mkdir -p "$ISO_MNT" "$USB_MNT"
+
+cleanup() {
+    set +e
+    sync 2>/dev/null || true
+    if mountpoint -q "$USB_MNT" 2>/dev/null; then
+        umount "$USB_MNT" 2>/dev/null || true
+    fi
+    if mountpoint -q "$ISO_MNT" 2>/dev/null; then
+        umount "$ISO_MNT" 2>/dev/null || true
+    fi
+    rm -rf "$WORKDIR"
+}
+trap cleanup EXIT
+
+echo "[PROGRESS] 2"
+echo "[STEP] Mounting Windows ISO read-only to verify contents..."
+mount -o loop,ro "$ISO_PATH" "$ISO_MNT"
+
+# Locate Windows install image case-insensitively before wiping USB
+WIM_SRC="$(find "$ISO_MNT" -maxdepth 2 -type f -iname 'install.wim' | head -n 1 || true)"
+ESD_SRC="$(find "$ISO_MNT" -maxdepth 2 -type f -iname 'install.esd' | head -n 1 || true)"
+SWM_SRC="$(find "$ISO_MNT" -maxdepth 2 -type f -iname 'install.swm' | head -n 1 || true)"
+
+if [[ -z "$WIM_SRC" && -z "$ESD_SRC" && -z "$SWM_SRC" ]]; then
+    err "ISO does not contain sources/install.wim, install.esd, or install.swm."
+    exit 6
+fi
+
+SPLIT_WIM=0
+WIM_BYTES=0
+if [[ -n "$WIM_SRC" ]]; then
+    WIM_BYTES="$(stat -c%s "$WIM_SRC")"
+    echo "Found $(basename "$WIM_SRC") (${WIM_BYTES} bytes)."
+    if [[ "$WIM_BYTES" -gt "$FAT32_MAX_BYTES" ]]; then
+        if ! command -v wimlib-imagex >/dev/null 2>&1; then
+            err "sources/install.wim is larger than 4 GiB and 'wimlib-imagex' (wimtools) is not installed."
+            exit 6
+        fi
+        SPLIT_WIM=1
+        echo "install.wim exceeds FAT32 4 GiB limit; will split into install.swm (${SPLIT_SIZE_MB} MB chunks)."
+    fi
+elif [[ -n "$ESD_SRC" ]]; then
+    ESD_BYTES="$(stat -c%s "$ESD_SRC")"
+    echo "Found $(basename "$ESD_SRC") (${ESD_BYTES} bytes)."
+    if [[ "$ESD_BYTES" -gt "$FAT32_MAX_BYTES" ]]; then
+        err "sources/install.esd exceeds the 4 GiB FAT32 limit and cannot be split automatically."
+        exit 6
+    fi
+fi
+
+# Verify USB is large enough before erasing anything
+ISO_USED_BYTES="$(du -sb "$ISO_MNT" | cut -f1)"
+DEV_SIZE_BYTES="$(lsblk -bdno SIZE "$DEVICE" | head -n 1 | tr -d '[:space:]')"
+NEEDED_BYTES=$((ISO_USED_BYTES + 134217728)) # +128 MiB slack
+if [[ -n "$DEV_SIZE_BYTES" && "$DEV_SIZE_BYTES" -lt "$NEEDED_BYTES" ]]; then
+    err "USB drive (${DEV_SIZE_BYTES} bytes) is too small for this Windows ISO (${ISO_USED_BYTES} bytes + 128 MiB overhead)."
+    exit 7
+fi
+
+echo "[PROGRESS] 5"
+echo "[STEP] Unmounting existing partitions on $DEVICE..."
+while IFS= read -r part; do
+    [[ -z "$part" || "$part" == "$DEVICE" ]] && continue
+    if grep -q "^${part} " /proc/mounts; then
+        umount "$part" || true
+    fi
+done < <(lsblk -lnpo PATH "$DEVICE")
+sync
+
+echo "[PROGRESS] 8"
+echo "[STEP] Partitioning $DEVICE ($PART_STYLE / FAT32)..."
+wipefs -a "$DEVICE" >/dev/null 2>&1 || true
+
+if [[ "$PART_STYLE" == "GPT" ]]; then
+    parted -s "$DEVICE" mklabel gpt
+    parted -s "$DEVICE" mkpart primary fat32 1MiB 100%
+    parted -s "$DEVICE" set 1 esp on
+else
+    parted -s "$DEVICE" mklabel msdos
+    parted -s "$DEVICE" mkpart primary fat32 1MiB 100%
+    parted -s "$DEVICE" set 1 boot on
+fi
+
+partprobe "$DEVICE" 2>/dev/null || true
+udevadm settle 2>/dev/null || sleep 2
+
+if [[ "$DEVICE" =~ [0-9]$ ]]; then
+    PART_PATH="${DEVICE}p1"
+else
+    PART_PATH="${DEVICE}1"
+fi
+
+for _ in $(seq 1 25); do
+    [[ -b "$PART_PATH" ]] && break
+    sleep 0.25
+done
+if [[ ! -b "$PART_PATH" ]]; then
+    err "Partition node $PART_PATH did not appear after partitioning."
+    exit 8
+fi
+
+echo "[PROGRESS] 11"
+echo "[STEP] Formatting $PART_PATH as FAT32 (label: $CLEAN_LABEL)..."
+mkfs.vfat -F 32 -n "$CLEAN_LABEL" "$PART_PATH"
+
+echo "[PROGRESS] 14"
+echo "[STEP] Mounting $PART_PATH..."
+mount "$PART_PATH" "$USB_MNT"
+
+# Calculate weighted progress spans across rsync copy and optional WIM split
+COPY_START=15
+if [[ "$SPLIT_WIM" -eq 1 && "$ISO_USED_BYTES" -gt 0 ]]; then
+    NON_WIM_BYTES=$((ISO_USED_BYTES - WIM_BYTES))
+    if [[ "$NON_WIM_BYTES" -lt 1 ]]; then NON_WIM_BYTES=1; fi
+    COPY_SPAN=$(( (75 * NON_WIM_BYTES) / ISO_USED_BYTES ))
+    if [[ "$COPY_SPAN" -lt 12 ]]; then COPY_SPAN=12; fi
+    if [[ "$COPY_SPAN" -gt 45 ]]; then COPY_SPAN=45; fi
+    COPY_END=$((COPY_START + COPY_SPAN))
+    SPLIT_START=$COPY_END
+    SPLIT_END=92
+else
+    COPY_END=92
+fi
+
+run_rsync_with_progress() {
+    local start_pct="$1"
+    local end_pct="$2"
+    shift 2
+    rsync -rltD --no-perms --no-owner --no-group --info=progress2 "$@" \
+        | tr '\r' '\n' \
+        | awk -v s="$start_pct" -v e="$end_pct" '
+            {
+                if (match($0, /[0-9]+%/)) {
+                    pct = substr($0, RSTART, RLENGTH - 1) + 0
+                    if (pct > 100) pct = 100
+                    mapped = int(s + (e - s) * pct / 100)
+                    if (mapped != last) {
+                        last = mapped
+                        print "[PROGRESS] " mapped
+                        fflush()
+                    }
+                } else if ($0 ~ /[^[:space:]]/) {
+                    print $0
+                    fflush()
+                }
+            }'
+}
+
+echo "[STEP] Copying Windows installation files to USB..."
+if [[ "$SPLIT_WIM" -eq 1 ]]; then
+    WIM_REL="${WIM_SRC#"$ISO_MNT"/}"
+    run_rsync_with_progress "$COPY_START" "$COPY_END" \
+        --exclude="/$WIM_REL" \
+        "$ISO_MNT/" "$USB_MNT/"
+
+    echo "[STEP] Splitting large install.wim into FAT32-compatible install.swm chunks..."
+    WIM_DST_DIR="$(dirname "$USB_MNT/$WIM_REL")"
+    mkdir -p "$WIM_DST_DIR"
+    wimlib-imagex split "$WIM_SRC" "$WIM_DST_DIR/install.swm" "$SPLIT_SIZE_MB" \
+        | tr '\r' '\n' \
+        | awk -v s="$SPLIT_START" -v e="$SPLIT_END" '
+            {
+                if (match($0, /[0-9]+%/)) {
+                    pct = substr($0, RSTART, RLENGTH - 1) + 0
+                    if (pct > 100) pct = 100
+                    mapped = int(s + (e - s) * pct / 100)
+                    if (mapped != last) {
+                        last = mapped
+                        print "[PROGRESS] " mapped
+                        fflush()
+                    }
+                } else if ($0 ~ /[^[:space:]]/) {
+                    print $0
+                    fflush()
+                }
+            }'
+else
+    run_rsync_with_progress "$COPY_START" "$COPY_END" \
+        "$ISO_MNT/" "$USB_MNT/"
+fi
+
+# Optional Windows 11 hardware requirement bypass (LabConfig in windowsPE)
+if [[ "$BYPASS_WIN11" -eq 1 ]]; then
+    echo "[STEP] Writing autounattend.xml for Windows 11 TPM/Secure Boot/RAM check bypass..."
+    cat > "$USB_MNT/autounattend.xml" <<'XML'
+<?xml version="1.0" encoding="utf-8"?>
+<unattend xmlns="urn:schemas-microsoft-com:unattend">
+  <settings pass="windowsPE">
+    <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <RunSynchronous>
+        <RunSynchronousCommand wcm:action="add" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+          <Order>1</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassTPMCheck /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+          <Order>2</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassSecureBootCheck /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+          <Order>3</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassRAMCheck /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+          <Order>4</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassCPUCheck /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+          <Order>5</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassStorageCheck /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>
+      </RunSynchronous>
+    </component>
+  </settings>
+</unattend>
+XML
+fi
+
+# Optional Legacy BIOS chainloader for MBR mode when /bootmgr and GRUB i386-pc exist
+if [[ "$PART_STYLE" == "MBR" ]]; then
+    BOOTMGR_FOUND=""
+    for bm in "$USB_MNT/bootmgr" "$USB_MNT/BOOTMGR"; do
+        if [[ -f "$bm" ]]; then
+            BOOTMGR_FOUND="$(basename "$bm")"
+            break
+        fi
+    done
+    if [[ -n "$BOOTMGR_FOUND" && -d /usr/lib/grub/i386-pc && -x "$(command -v grub-install 2>/dev/null || true)" ]]; then
+        echo "[PROGRESS] 93"
+        echo "[STEP] Installing Legacy BIOS bootloader (GRUB -> /$BOOTMGR_FOUND)..."
+        if grub-install --target=i386-pc --boot-directory="$USB_MNT/boot" --recheck "$DEVICE" >/dev/null 2>&1; then
+            mkdir -p "$USB_MNT/boot/grub"
+            cat > "$USB_MNT/boot/grub/grub.cfg" <<EOF
+set timeout=0
+set default=0
+menuentry "Windows Setup" {
+    search --no-floppy --set=root --file /$BOOTMGR_FOUND
+    ntldr /$BOOTMGR_FOUND
+}
+EOF
+        else
+            echo "Warning: GRUB i386-pc installation failed; UEFI boot files remain intact."
+        fi
+    fi
+fi
+
+echo "[PROGRESS] 95"
+echo "[STEP] Verifying written Windows boot files..."
+VERIFY_IMG="$(find "$USB_MNT" -maxdepth 2 -type f \( -iname 'install.wim' -o -iname 'install.esd' -o -iname 'install.swm' \) | head -n 1 || true)"
+if [[ -z "$VERIFY_IMG" ]]; then
+    err "Post-write verification failed: install image missing on target USB."
+    exit 9
+fi
+VERIFY_EFI="$(find "$USB_MNT" -maxdepth 3 -type f -iname 'bootx64.efi' | head -n 1 || true)"
+VERIFY_BM="$(find "$USB_MNT" -maxdepth 1 -type f -iname 'bootmgr' | head -n 1 || true)"
+if [[ -z "$VERIFY_EFI" && -z "$VERIFY_BM" ]]; then
+    err "Post-write verification failed: no EFI bootloader or bootmgr found on target USB."
+    exit 9
+fi
+
+echo "[PROGRESS] 97"
+echo "[STEP] Flushing filesystem buffers to USB drive (please do not unplug)..."
+sync
+
+echo "[PROGRESS] 100"
+echo "[DONE] Bootable Windows USB created successfully on $DEVICE ($PART_STYLE / FAT32)."
