@@ -1,10 +1,14 @@
 package com.sung.player
 
 import android.Manifest
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,6 +19,12 @@ import com.sung.player.theme.SungTheme
 import com.sung.player.ui.SungApp
 
 class MainActivity : ComponentActivity() {
+
+    private var serviceBound = false
+    private val serviceConn = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) = Unit
+        override fun onServiceDisconnected(name: ComponentName?) = Unit
+    }
 
     private val notifPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -41,7 +51,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        if (serviceBound) {
+            runCatching { unbindService(serviceConn) }
+            serviceBound = false
+        }
+        super.onDestroy()
+    }
+
     private fun ensureService() {
-        startService(Intent(this, SungPlaybackService::class.java))
+        val intent = Intent(this, SungPlaybackService::class.java)
+        if (!serviceBound) {
+            serviceBound = bindService(intent, serviceConn, Context.BIND_AUTO_CREATE)
+        }
+        runCatching { startService(intent) }
     }
 }

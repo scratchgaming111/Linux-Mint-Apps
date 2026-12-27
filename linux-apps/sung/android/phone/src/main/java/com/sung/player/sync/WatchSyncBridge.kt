@@ -102,22 +102,39 @@ class WatchSyncBridge(private val context: Context) {
  */
 class WatchCommandListenerService : WearableListenerService() {
     override fun onMessageReceived(messageEvent: MessageEvent) {
+        val svc = SungPlaybackService.instance
         when (messageEvent.path) {
             WatchSyncBridge.PATH_CONTROL -> {
                 val cmd = String(messageEvent.data, Charsets.UTF_8).trim()
+                if (svc != null) {
+                    when (cmd) {
+                        "play_pause" -> svc.togglePlayPause()
+                        "next" -> svc.skipNext()
+                        "previous" -> svc.skipPrev()
+                    }
+                    return
+                }
                 val action = when (cmd) {
                     "play_pause" -> SungPlaybackService.ACTION_TOGGLE
                     "next" -> SungPlaybackService.ACTION_NEXT
                     "previous" -> SungPlaybackService.ACTION_PREV
                     else -> return
                 }
-                startService(Intent(this, SungPlaybackService::class.java).setAction(action))
+                runCatching {
+                    startService(Intent(this, SungPlaybackService::class.java).setAction(action))
+                }
             }
             WatchSyncBridge.PATH_REQUEST_SYNC -> {
-                startService(
-                    Intent(this, SungPlaybackService::class.java)
-                        .setAction(SungPlaybackService.ACTION_FORCE_SYNC)
-                )
+                if (svc != null) {
+                    svc.triggerWatchSync()
+                } else {
+                    runCatching {
+                        startService(
+                            Intent(this, SungPlaybackService::class.java)
+                                .setAction(SungPlaybackService.ACTION_FORCE_SYNC)
+                        )
+                    }
+                }
             }
         }
     }
