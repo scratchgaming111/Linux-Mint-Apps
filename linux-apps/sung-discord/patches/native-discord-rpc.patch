@@ -1,0 +1,1634 @@
+diff --git a/crates/sung-app/src/app.rs b/crates/sung-app/src/app.rs
+index 84755d4..f25387c 100644
+--- a/crates/sung-app/src/app.rs
++++ b/crates/sung-app/src/app.rs
+@@ -276,6 +276,8 @@ pub(crate) enum Overlay {
+     Earlier,
+     /// What every request goes through, as it was typed.
+     Proxy(Box<TextEdit>),
++    /// The Discord Application ID, as it was typed.
++    DiscordId(Box<TextEdit>),
+     /// Whether to stop the music and close.
+     Closing,
+     /// Something the person has to know, with a title.
+diff --git a/crates/sung-app/src/desktop.rs b/crates/sung-app/src/desktop.rs
+index 6602ca5..4351a22 100644
+--- a/crates/sung-app/src/desktop.rs
++++ b/crates/sung-app/src/desktop.rs
+@@ -2,7 +2,7 @@
+ 
+ use std::time::Duration;
+ 
+-use sung_desktop::{Board, Identity, Mpris, Order};
++use sung_desktop::{Board, DiscordPlaces, Identity, Mpris, Order};
+ use sung_model::{Bands, Command, Frame, Showing, Snapshot};
+ use sung_state::Sight;
+ use sung_ui::Fetch;
+@@ -58,13 +58,20 @@ impl OnDesktop {
+     /// Puts `engine` on the session bus, or on the one at `bus`. `board` is where the engine
+     /// writes down its state, and `bell` reaches the window. Without a bus, or with the name taken
+     /// by a second window, everything but the media keys works.
+-    pub fn new(engine: sung_state::Engine, bus: Option<&str>, board: Board, bell: Bell) -> Self {
++    pub fn new(
++        engine: sung_state::Engine,
++        bus: Option<&str>,
++        board: Board,
++        bell: Bell,
++        discord: DiscordPlaces,
++    ) -> Self {
+         let (asked, art) = (engine.clone(), engine.art());
+         board.begin(&engine.snapshot());
+-        let mpris = Mpris::start(
++        let mpris = Mpris::start_with_discord(
+             IDENTITY,
+             bus,
+             board,
++            discord,
+             move |command| asked.send(command),
+             move |wish| bell.wish(wish),
+             move |picture| art.file(picture),
+diff --git a/crates/sung-app/src/lib.rs b/crates/sung-app/src/lib.rs
+index 785e155..28bd873 100644
+--- a/crates/sung-app/src/lib.rs
++++ b/crates/sung-app/src/lib.rs
+@@ -25,6 +25,7 @@ mod density;
+ mod desktop;
+ mod details;
+ mod dial;
++mod discord;
+ mod discover;
+ mod earlier;
+ mod engine;
+diff --git a/crates/sung-app/src/main.rs b/crates/sung-app/src/main.rs
+index 8e3b57b..eabe802 100644
+--- a/crates/sung-app/src/main.rs
++++ b/crates/sung-app/src/main.rs
+@@ -113,8 +113,23 @@ fn main() -> std::process::ExitCode {
+     }
+     save_when_told_to_stop();
+     rune::fast_exit(save);
++    #[expect(
++        clippy::disallowed_methods,
++        reason = "read here, where the program begins, like the places of its files"
++    )]
++    let discord = sung_desktop::DiscordPlaces {
++        explicit: std::env::var_os("SUNG_DISCORD_IPC")
++            .filter(|value| !value.is_empty())
++            .map(std::path::PathBuf::from),
++        roots: ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"]
++            .into_iter()
++            .filter_map(std::env::var_os)
++            .filter(|value| !value.is_empty())
++            .map(std::path::PathBuf::from)
++            .collect(),
++    };
+     let mut app = App::new(
+-        Box::new(OnDesktop::new(engine, None, board, bell.clone())),
++        Box::new(OnDesktop::new(engine, None, board, bell.clone(), discord)),
+         bell,
+     );
+     app.begun(first.as_ref());
+diff --git a/crates/sung-app/src/menus.rs b/crates/sung-app/src/menus.rs
+index a187129..4845b57 100644
+--- a/crates/sung-app/src/menus.rs
++++ b/crates/sung-app/src/menus.rs
+@@ -209,6 +209,7 @@ impl Overlay {
+             | Self::Resting(_)
+             | Self::Earlier
+             | Self::Proxy(_)
++            | Self::DiscordId(_)
+             | Self::File(_)
+             | Self::Name { .. }
+             | Self::Tune(_)
+diff --git a/crates/sung-app/src/overlays.rs b/crates/sung-app/src/overlays.rs
+index 6bd81d3..bac4084 100644
+--- a/crates/sung-app/src/overlays.rs
++++ b/crates/sung-app/src/overlays.rs
+@@ -280,6 +280,7 @@ pub(crate) fn overlay(app: &App, cx: &Cx<App>) -> Vec<El> {
+         Some(Overlay::Resting(edit)) => Some(crate::resting::draw(app, edit)),
+         Some(Overlay::Earlier) => Some(crate::earlier::draw(app)),
+         Some(Overlay::Proxy(edit)) => Some(crate::proxy::draw(app, edit)),
++        Some(Overlay::DiscordId(edit)) => Some(crate::discord::draw(app, edit)),
+         Some(Overlay::Unwanted) => Some(crate::taste::dialog_of(app)),
+         Some(Overlay::Closing) => Some(crate::keeping::ask(app)),
+         Some(Overlay::Told(title, words)) => Some(asking::told(app, title, words)),
+diff --git a/crates/sung-app/src/sections.rs b/crates/sung-app/src/sections.rs
+index 3fa2b8c..b4877f9 100644
+--- a/crates/sung-app/src/sections.rs
++++ b/crates/sung-app/src/sections.rs
+@@ -5,7 +5,8 @@ use std::cell::Cell;
+ 
+ use rune::{El, Tx, col, el, icon, row};
+ use sung_assets::{
+-    DESKTOP, Glyph, HARD_DRIVE, HOME_OUTLINE, LIBRARY_OUTLINE, LYRICS, PALETTE, SOURCES, VOLUME,
++    DESKTOP, Glyph, HARD_DRIVE, HOME_OUTLINE, LIBRARY_OUTLINE, LYRICS, PALETTE, RADIO, SOURCES,
++    VOLUME,
+ };
+ use sung_theme::{metrics, motion, shape, space, state, type_scale};
+ use sung_ui::{line, ring, side_marker};
+@@ -15,7 +16,7 @@ use crate::parts::{bottom, page_key};
+ use crate::tops;
+ 
+ /// The sections in the order of the page.
+-pub(crate) const ALL: [(&str, &Glyph); 8] = [
++pub(crate) const ALL: [(&str, &Glyph); 9] = [
+     ("Appearance", &PALETTE),
+     ("Home", &HOME_OUTLINE),
+     ("Playback", &VOLUME),
+@@ -23,6 +24,7 @@ pub(crate) const ALL: [(&str, &Glyph); 8] = [
+     ("Sources", &SOURCES),
+     ("Library", &LIBRARY_OUTLINE),
+     ("Desktop", &DESKTOP),
++    ("Discord", &RADIO),
+     ("Storage", &HARD_DRIVE),
+ ];
+ 
+diff --git a/crates/sung-app/src/settings.rs b/crates/sung-app/src/settings.rs
+index f398dba..13729db 100644
+--- a/crates/sung-app/src/settings.rs
++++ b/crates/sung-app/src/settings.rs
+@@ -76,7 +76,7 @@ pub(crate) struct Group {
+ }
+ 
+ /// All there is on the page.
+-fn groups(app: &App, room: f32) -> [Group; 8] {
++fn groups(app: &App, room: f32) -> [Group; 9] {
+     [
+         appearance(app, room),
+         shelving::settings(app),
+@@ -85,6 +85,7 @@ fn groups(app: &App, room: f32) -> [Group; 8] {
+         crate::sources::settings(app),
+         library(app),
+         crate::keeping::settings(app),
++        crate::discord::settings(app),
+         crate::storage::settings(app),
+     ]
+ }
+@@ -152,6 +153,7 @@ pub(crate) fn titles(app: &App) -> Vec<&'static str> {
+     all.extend(crate::taste::TITLES);
+     all.extend(crate::earlier::TITLES);
+     all.extend(crate::keeping::TITLES);
++    all.extend(crate::discord::TITLES);
+     all.extend([
+         "Keep songs for playing offline",
+         "Kept songs",
+diff --git a/crates/sung-app/tests/it/desktop.rs b/crates/sung-app/tests/it/desktop.rs
+index d064791..240d4b6 100644
+--- a/crates/sung-app/tests/it/desktop.rs
++++ b/crates/sung-app/tests/it/desktop.rs
+@@ -112,7 +112,13 @@ fn the_controls_follow_the_music_while_the_window_is_never_drawn() {
+     let told = board.clone();
+     let engine = Engine::start_with(Paths::under(home.path()), parts, move |now| told.put(now));
+     let engine = engine.unwrap();
+-    let app = OnDesktop::new(engine.clone(), Some(bus.address()), board, Bell::default());
++    let app = OnDesktop::new(
++        engine.clone(),
++        Some(bus.address()),
++        board,
++        Bell::default(),
++        sung_desktop::DiscordPlaces::default(),
++    );
+     let client = zbus::connection::Builder::address(bus.address()).build();
+     let client = block_on(client).unwrap();
+     let status = || String::try_from(get(&client, "PlaybackStatus")).unwrap();
+diff --git a/crates/sung-app/tests/it/settings.rs b/crates/sung-app/tests/it/settings.rs
+index 5000bdb..374a54e 100644
+--- a/crates/sung-app/tests/it/settings.rs
++++ b/crates/sung-app/tests/it/settings.rs
+@@ -1,7 +1,9 @@
+ //! The settings page: what a person changes there and what follows from it.
+ 
+ use rune::{Key, Mods};
+-use sung_model::{Clearing, Command, DeskChoice, Find, Question, Setting, Settings, Shape, Staged};
++use sung_model::{
++    Clearing, Command, DeskChoice, DiscordChoice, Find, Question, Setting, Settings, Shape, Staged,
++};
+ use sung_testkit::State;
+ 
+ use crate::rig::{NARROW, Rig, Screen, TALL, WIDE};
+@@ -402,7 +404,7 @@ fn what_the_desktop_decides_is_said_and_cannot_be_changed() {
+ #[test]
+ fn every_switch_asks_for_its_setting_and_shows_it() {
+     type Make = fn(bool) -> Setting;
+-    let switches: [(&str, Make); 40] = [
++    let switches: [(&str, Make); 44] = [
+         ("Compact rows", Setting::Compact),
+         ("High contrast", Setting::HighContrast),
+         ("Bold text", |on| Setting::Stage(Staged::BoldText(on))),
+@@ -461,6 +463,18 @@ fn every_switch_asks_for_its_setting_and_shows_it() {
+         ("Mark explicit songs", |on| {
+             Setting::Desk(DeskChoice::MarkExplicit(on))
+         }),
++        ("Show on Discord", |on| {
++            Setting::Discord(DiscordChoice::Enabled(on))
++        }),
++        ("Progress bar", |on| {
++            Setting::Discord(DiscordChoice::Timestamps(on))
++        }),
++        ("Show when paused", |on| {
++            Setting::Discord(DiscordChoice::ShowPaused(on))
++        }),
++        ("Album artwork", |on| {
++            Setting::Discord(DiscordChoice::Artwork(on))
++        }),
+         ("Light up word by word", |on| {
+             Setting::Finds(Find::ByWord(on))
+         }),
+@@ -523,7 +537,7 @@ fn read(rig: &mut Rig) -> Vec<String> {
+     names.map(str::to_owned).collect()
+ }
+ 
+-const SECTIONS: [&str; 8] = [
++const SECTIONS: [&str; 9] = [
+     "Appearance",
+     "Home",
+     "Playback",
+@@ -531,6 +545,7 @@ const SECTIONS: [&str; 8] = [
+     "Sources",
+     "Library",
+     "Desktop",
++    "Discord",
+     "Storage",
+ ];
+ 
+@@ -557,7 +572,7 @@ fn every_group_of_the_page_is_in_the_list_of_sections() {
+ fn the_list_of_sections_leads_to_each_and_marks_it() {
+     for screen in [
+         WIDE,
+-        Screen::new(1000.0, 560.0),
++        Screen::new(1000.0, 620.0),
+         Screen::new(1800.0, 1400.0),
+     ] {
+         let mut rig = Rig::named("settings", screen);
+@@ -616,3 +631,47 @@ fn the_sections_stand_beside_the_page_or_not_at_all() {
+     }
+     assert!((5..20).contains(&with), "{with}");
+ }
++
++#[test]
++fn discord_settings_tab_toggles_and_validates_application_id() {
++    use sung_model::{DiscordChoice, DiscordDisplay};
++
++    let mut rig = Rig::named("settings", WIDE);
++    rig.click("section Discord");
++    rig.rest(1.0);
++    assert_eq!(read(&mut rig), ["Discord"]);
++
++    rig.click("set Show on Discord");
++    assert_eq!(
++        rig.asked(),
++        [Command::Set(Setting::Discord(DiscordChoice::Enabled(true)))]
++    );
++
++    rig.click("set Member list text/1");
++    assert_eq!(
++        rig.asked(),
++        [Command::Set(Setting::Discord(DiscordChoice::Display(
++            DiscordDisplay::Artist
++        )))]
++    );
++
++    rig.click("change discord id");
++    rig.wait(0.2);
++    rig.typed("not-an-id");
++    rig.click("save discord id");
++    assert!(rig.has("dialog"), "invalid ID keeps dialog open");
++    assert_eq!(rig.asked(), []);
++
++    for _ in 0..9 {
++        rig.key(Key::Backspace);
++    }
++    rig.typed("123456789012345678");
++    rig.click("save discord id");
++    assert!(!rig.has("dialog"));
++    assert_eq!(
++        rig.asked(),
++        [Command::Set(Setting::Discord(DiscordChoice::ClientId(
++            Some("123456789012345678".into())
++        )))]
++    );
++}
+diff --git a/crates/sung-desktop/src/board.rs b/crates/sung-desktop/src/board.rs
+index b77fb52..607eb2f 100644
+--- a/crates/sung-desktop/src/board.rs
++++ b/crates/sung-desktop/src/board.rs
+@@ -3,7 +3,7 @@
+ use std::sync::{Arc, Weak};
+ 
+ use parking_lot::{Condvar, Mutex};
+-use sung_model::{Library, Player, Queue, Snapshot, Sources, Status};
++use sung_model::{Discord, Library, Player, Queue, Snapshot, Sources, Status};
+ 
+ /// The part of a snapshot the desktop is told about. The library is not kept alive for it.
+ #[derive(Clone, Debug)]
+@@ -25,6 +25,8 @@ pub(crate) struct Shown {
+     pub(crate) awake: bool,
+     /// Whether somebody wants to know when the computer runs on its battery.
+     pub(crate) saves: bool,
++    /// Discord Rich Presence choices.
++    pub(crate) discord: Discord,
+     /// Where `liked` was looked up. They are only compared, and do not keep what they stand for.
+     likes: (Weak<Library>, Weak<Sources>),
+ }
+@@ -55,6 +57,7 @@ impl Shown {
+             awake: now.settings.desk.awake
+                 && matches!(now.player.status, Status::Playing | Status::Loading),
+             saves: now.settings.desk.save_power,
++            discord: now.settings.discord.clone(),
+             likes,
+         }
+     }
+@@ -66,6 +69,7 @@ impl Shown {
+             && (self.speed, self.notifications, self.liked, self.tray)
+                 == (other.speed, other.notifications, other.liked, other.tray)
+             && (self.awake, self.saves, self.playable) == (other.awake, other.saves, other.playable)
++            && self.discord == other.discord
+     }
+ 
+     /// The chosen speed, unless another program plays the song: that one knows nothing of it.
+@@ -91,6 +95,7 @@ impl Default for Shown {
+             tray: false,
+             awake: false,
+             saves: false,
++            discord: Discord::default(),
+             likes: Default::default(),
+         }
+     }
+@@ -144,6 +149,29 @@ impl Board {
+         self.0.changed.notify_one();
+     }
+ 
++    /// Waits for a state that was not taken yet, or until `limit` passes.
++    pub(crate) fn take_for(&self, limit: std::time::Duration) -> Option<(Shown, bool)> {
++        let mut state = self.0.state.lock();
++        let start = std::time::Instant::now();
++        loop {
++            if state.closed {
++                return None;
++            }
++            if let Some(shown) = state.waiting.take() {
++                return Some((shown, true));
++            }
++            let Some(left) = limit.checked_sub(start.elapsed()) else {
++                return state.last.clone().map(|last| (last, false));
++            };
++            if self.0.changed.wait_for(&mut state, left).timed_out() {
++                if state.closed {
++                    return None;
++                }
++                return state.last.clone().map(|last| (last, false));
++            }
++        }
++    }
++
+     /// Waits for a state that was not taken yet. `None` once the board is closed.
+     pub(crate) fn take(&self) -> Option<Shown> {
+         let mut state = self.0.state.lock();
+diff --git a/crates/sung-desktop/src/lib.rs b/crates/sung-desktop/src/lib.rs
+index 36cf5f1..1f6c605 100644
+--- a/crates/sung-desktop/src/lib.rs
++++ b/crates/sung-desktop/src/lib.rs
+@@ -9,6 +9,7 @@
+ //! on its battery, where a person wants that.
+ 
+ mod board;
++mod discord;
+ mod mpris;
+ mod notices;
+ mod order;
+@@ -19,6 +20,7 @@ mod tray;
+ mod view;
+ 
+ pub use board::Board;
++pub use discord::DiscordPlaces;
+ pub use mpris::{Identity, Mpris};
+ pub use notices::tell;
+ pub use order::{Order, Step, Switch};
+diff --git a/crates/sung-desktop/src/mpris.rs b/crates/sung-desktop/src/mpris.rs
+index d4fb622..d28745a 100644
+--- a/crates/sung-desktop/src/mpris.rs
++++ b/crates/sung-desktop/src/mpris.rs
+@@ -12,6 +12,7 @@ use zbus::object_server::InterfaceRef;
+ use zbus::{Connection, block_on, connection};
+ 
+ use crate::board::{Board, Shown};
++use crate::discord::{DiscordPlaces, Presence};
+ use crate::notices::Notices;
+ use crate::order;
+ use crate::power::{Awake, Battery};
+@@ -77,6 +78,27 @@ impl Mpris {
+         send: impl Fn(Command) + Send + Sync + 'static,
+         wish: impl Fn(Wish) + Send + Sync + 'static,
+         art: impl Fn(&Art) -> Option<PathBuf> + Send + 'static,
++    ) -> zbus::Result<Self> {
++        Self::start_with_discord(
++            identity,
++            address,
++            board,
++            DiscordPlaces::default(),
++            send,
++            wish,
++            art,
++        )
++    }
++
++    /// Like [`Self::start`], using `discord` to locate Discord's local IPC sockets.
++    pub fn start_with_discord(
++        identity: Identity,
++        address: Option<&str>,
++        board: Board,
++        discord: DiscordPlaces,
++        send: impl Fn(Command) + Send + Sync + 'static,
++        wish: impl Fn(Wish) + Send + Sync + 'static,
++        art: impl Fn(&Art) -> Option<PathBuf> + Send + 'static,
+     ) -> zbus::Result<Self> {
+         let view = Arc::new(RwLock::new(View::default()));
+         let send: Arc<dyn Fn(Command) + Send + Sync> = Arc::new(send);
+@@ -117,6 +139,7 @@ impl Mpris {
+             view,
+             art: Box::new(art),
+             notices: Notices::default(),
++            discord: Presence::new(discord),
+         };
+         let source = board.clone();
+         let thread = std::thread::Builder::new()
+@@ -157,35 +180,49 @@ struct Teller {
+     view: Arc<RwLock<View>>,
+     art: FindArt,
+     notices: Notices,
++    discord: Presence,
+ }
+ 
+ impl Teller {
+     fn run(&mut self, board: &Board) {
+-        while let Some(snapshot) = board.take() {
+-            let art = |snapshot: &Shown| snapshot.player.track.as_ref()?.art.clone();
+-            let (old, old_address) = {
+-                let view = self.view.read();
+-                (art(&view.snapshot), view.art.clone())
++        let mut retry: Option<Duration> = None;
++        loop {
++            let next = match retry {
++                Some(wait) => board.take_for(wait),
++                None => board.take().map(|snapshot| (snapshot, true)),
+             };
+-            let new = art(&snapshot);
+-            let known = if new == old { old_address } else { None };
+-            // The title should not wait for the picture, so it goes out first.
+-            let missing = new.filter(|_| known.is_none());
+-            self.show(&View {
+-                snapshot: snapshot.clone(),
+-                art: known,
+-            });
+-            if let Some(path) = missing.and_then(|art| (self.art)(&art)) {
++            let Some((snapshot, fresh)) = next else {
++                break;
++            };
++            if fresh {
++                let art = |snapshot: &Shown| snapshot.player.track.as_ref()?.art.clone();
++                let (old, old_address) = {
++                    let view = self.view.read();
++                    (art(&view.snapshot), view.art.clone())
++                };
++                let new = art(&snapshot);
++                let known = if new == old { old_address } else { None };
++                // The title should not wait for the picture, so it goes out first.
++                let missing = new.filter(|_| known.is_none());
+                 self.show(&View {
+-                    snapshot,
+-                    art: Some(file_address(&path)),
++                    snapshot: snapshot.clone(),
++                    art: known,
+                 });
++                if let Some(path) = missing.and_then(|art| (self.art)(&art)) {
++                    self.show(&View {
++                        snapshot,
++                        art: Some(file_address(&path)),
++                    });
++                }
++                self.sign();
++                self.power();
+             }
+-            self.sign();
+-            self.power();
+             // After the picture, because it is shown with it.
+             let now = self.view.read().clone();
+-            block_on(self.notices.look(&self.connection, self.identity, &now));
++            if fresh {
++                block_on(self.notices.look(&self.connection, self.identity, &now));
++            }
++            retry = self.discord.look(&now);
+         }
+     }
+ 
+diff --git a/crates/sung-model/src/lib.rs b/crates/sung-model/src/lib.rs
+index 1ca57cf..d38733d 100644
+--- a/crates/sung-model/src/lib.rs
++++ b/crates/sung-model/src/lib.rs
+@@ -7,6 +7,7 @@
+ mod colours;
+ mod command;
+ mod desk;
++mod discord;
+ mod facts;
+ mod finds;
+ mod folders;
+@@ -31,6 +32,7 @@ mod voices;
+ pub use colours::{OwnColours, Shades};
+ pub use command::{Clearing, Command, Crop, Edit, PageRequest, SearchFilter, SleepAfter, View};
+ pub use desk::{Desk, DeskChoice, proxy_address};
++pub use discord::{Discord, DiscordChoice, DiscordDisplay, discord_client_id};
+ pub use facts::{
+     Answer, Calendar, Date, Day, Details, Fact, Fault, Heard, Need, Question, Sound, Span,
+     Statistics, Storage, Tags, Untidy, Version,
+diff --git a/crates/sung-model/src/settings.rs b/crates/sung-model/src/settings.rs
+index f366f74..54a4d5e 100644
+--- a/crates/sung-model/src/settings.rs
++++ b/crates/sung-model/src/settings.rs
+@@ -5,7 +5,10 @@ use std::sync::Arc;
+ 
+ use serde::{Deserialize, Serialize};
+ 
+-use crate::{Colour, Columns, Desk, DeskChoice, Find, Finds, Shape, Shaping, Staged, Staging};
++use crate::{
++    Colour, Columns, Desk, DeskChoice, Discord, DiscordChoice, Find, Finds, Shape, Shaping, Staged,
++    Staging,
++};
+ 
+ /// Light or dark.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+@@ -235,6 +238,8 @@ pub struct Settings {
+     pub welcomed: bool,
+     /// About the desktop, the library and the keyboard.
+     pub desk: Desk,
++    /// Discord Rich Presence ("Listening to").
++    pub discord: Discord,
+     /// How the page of what plays is set up, and what else there is to look at.
+     pub stage: Staging,
+ }
+@@ -281,6 +286,7 @@ impl Default for Settings {
+             output: None,
+             welcomed: true,
+             desk: Desk::default(),
++            discord: Discord::default(),
+             stage: Staging::default(),
+         }
+     }
+@@ -372,6 +378,8 @@ pub enum Setting {
+     Welcomed(bool),
+     /// See [`Settings::desk`].
+     Desk(DeskChoice),
++    /// See [`Settings::discord`].
++    Discord(DiscordChoice),
+     /// See [`Settings::stage`].
+     Stage(Staged),
+ }
+@@ -390,6 +398,10 @@ impl Settings {
+                 proxy: self.desk.proxy.clone(),
+                 ..Desk::default()
+             },
++            discord: Discord {
++                client_id: self.discord.client_id.clone(),
++                ..Discord::default()
++            },
+             // The curves with a name were made by hand.
+             sound: Shaping {
+                 own: Arc::clone(&self.sound.own),
+@@ -452,6 +464,7 @@ impl Settings {
+         self.home_order = titles(&self.home_order);
+         self.home_hidden = titles(&self.home_hidden);
+         self.desk = self.desk.bounded();
++        self.discord = self.discord.bounded();
+         self.stage = self.stage.bounded();
+         if self.layouts.len() > Self::LAYOUTS {
+             let first = self.layouts.iter().take(Self::LAYOUTS);
+@@ -521,6 +534,7 @@ impl Settings {
+             Setting::Output(value) => self.output = value,
+             Setting::Welcomed(value) => self.welcomed = value,
+             Setting::Desk(choice) => self.desk.apply(choice),
++            Setting::Discord(choice) => self.discord.apply(choice),
+             Setting::Stage(choice) => self.stage.apply(choice),
+         }
+     }
+diff --git a/crates/sung-store/src/settings.rs b/crates/sung-store/src/settings.rs
+index 7b15ec7..fa9943a 100644
+--- a/crates/sung-store/src/settings.rs
++++ b/crates/sung-store/src/settings.rs
+@@ -254,3 +254,37 @@ impl SettingsFile {
+         )?)
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use sung_model::DiscordDisplay;
++
++    use super::*;
++
++    #[test]
++    fn discord_settings_roundtrip_and_clear_client_id() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join(NAME);
++        let earlier = Earlier(dir.path().join(EARLIER));
++        let mut trouble = Vec::new();
++        let (mut settings, mut file) =
++            SettingsFile::open(path.clone(), &earlier, &mut trouble).unwrap();
++
++        settings.discord.enabled = true;
++        settings.discord.client_id = Some("123456789012345678".into());
++        settings.discord.display = DiscordDisplay::Title;
++        settings.discord.show_paused = false;
++        file.save(&settings).unwrap();
++
++        let (reloaded, mut file) =
++            SettingsFile::open(path.clone(), &earlier, &mut trouble).unwrap();
++        assert_eq!(reloaded.discord, settings.discord);
++        assert_eq!(trouble, Vec::<String>::new());
++
++        settings.discord.client_id = None;
++        file.save(&settings).unwrap();
++        let (cleared, _) = SettingsFile::open(path, &earlier, &mut trouble).unwrap();
++        assert_eq!(cleared.discord.client_id, None);
++        assert!(cleared.discord.enabled);
++    }
++}
+diff --git a/crates/sung-app/src/discord.rs b/crates/sung-app/src/discord.rs
+new file mode 100644
+index 0000000..38110ac
+--- /dev/null
++++ b/crates/sung-app/src/discord.rs
+@@ -0,0 +1,148 @@
++//! The Discord tab in Settings: Rich Presence ("Listening to") choices and Application ID dialog.
++
++use rune::{El, HasPopup, TextEdit, Tx};
++use sung_model::{Command, DiscordChoice, DiscordDisplay, Setting, discord_client_id};
++use sung_ui::{Button, Look, TextField, dialog};
++
++use crate::App;
++use crate::app::Overlay;
++use crate::settings::{Entry, Group, choice, entry, toggle};
++
++/// The name of the section.
++pub(crate) const TITLE: &str = "Discord";
++
++const ENABLED: &str = "Show on Discord";
++const APP_ID: &str = "Application ID";
++const DISPLAY: &str = "Member list text";
++const TIMESTAMPS: &str = "Progress bar";
++const SHOW_PAUSED: &str = "Show when paused";
++const ARTWORK: &str = "Album artwork";
++
++/// The names of the settings here, for quick actions.
++pub(crate) const TITLES: [&str; 6] = [ENABLED, APP_ID, DISPLAY, TIMESTAMPS, SHOW_PAUSED, ARTWORK];
++
++/// The Discord section in Settings.
++pub(crate) fn settings(app: &App) -> Group {
++    let discord = &app.now.settings.discord;
++    let enabled_detail = match (discord.enabled, discord.client_id.is_some()) {
++        (_, false) => "Add an Application ID below to start sharing",
++        (true, true) => "Shares what plays as a Listening status",
++        (false, true) => "Ready to share on Discord",
++    };
++    let display_index = DiscordDisplay::ALL
++        .iter()
++        .position(|one| *one == discord.display)
++        .unwrap_or(0);
++    let labels = DiscordDisplay::ALL.map(DiscordDisplay::label);
++
++    Group {
++        title: TITLE,
++        rows: vec![
++            toggle(app, ENABLED, Some(enabled_detail), discord.enabled, |on| {
++                Setting::Discord(DiscordChoice::Enabled(on))
++            }),
++            app_id_row(app),
++            choice(app, DISPLAY, &labels, display_index, |i| {
++                let picked = DiscordDisplay::ALL.get(i).copied().unwrap_or_default();
++                Setting::Discord(DiscordChoice::Display(picked))
++            }),
++            toggle(
++                app,
++                TIMESTAMPS,
++                Some("Shows elapsed and remaining time while playing"),
++                discord.timestamps,
++                |on| Setting::Discord(DiscordChoice::Timestamps(on)),
++            ),
++            toggle(
++                app,
++                SHOW_PAUSED,
++                Some("Keeps the song visible without a moving bar"),
++                discord.show_paused,
++                |on| Setting::Discord(DiscordChoice::ShowPaused(on)),
++            ),
++            toggle(
++                app,
++                ARTWORK,
++                Some("Uses the song's cover art address when available"),
++                discord.artwork,
++                |on| Setting::Discord(DiscordChoice::Artwork(on)),
++            ),
++        ],
++    }
++}
++
++fn app_id_row(app: &App) -> Entry {
++    let current = app.now.settings.discord.client_id.clone();
++    let detail = current
++        .as_deref()
++        .unwrap_or("Not set (from discord.com/developers/applications)")
++        .to_owned();
++    let button_label = if current.is_some() { "Change" } else { "Set" };
++    let button = Button::new(&app.theme(), "change discord id", button_label, Look::Tonal)
++        .build()
++        .has_popup(HasPopup::Dialog)
++        .on_press(move |app: &mut App| {
++            let edit = TextEdit::new(current.as_deref().unwrap_or_default());
++            app.overlay = Some(Overlay::DiscordId(Box::new(edit)));
++        });
++    entry(&app.theme(), APP_ID, Some(&detail), button)
++}
++
++/// The dialog that asks for the Discord Application ID.
++pub(crate) fn draw(app: &App, edit: &TextEdit) -> El {
++    let t = &app.theme();
++    let trimmed = edit.text.trim();
++    let is_sound = trimmed.is_empty() || discord_client_id(trimmed).is_some();
++    let field = TextField::new(t, "discord id", "Application ID", edit)
++        .first()
++        .help("17 to 22 digits from discord.com/developers/applications, or empty to clear.");
++    let field = field.wired(|input| {
++        input
++            .max_len(32)
++            .on_edit_opt(|app: &mut App| match &mut app.overlay {
++                Some(Overlay::DiscordId(edit)) => Some(&mut **edit),
++                _ => None,
++            })
++            .on_submit(|app: &mut App, _: &mut Tx| app.save_discord_id())
++    });
++    let save = Button::new(t, "save discord id", "Save", Look::Filled)
++        .enabled(is_sound)
++        .build();
++    let save = if is_sound {
++        save.on_press(App::save_discord_id)
++    } else {
++        save
++    };
++    let cancel = Button::new(t, "cancel", "Cancel", Look::Text)
++        .build()
++        .on_press(|app: &mut App| app.overlay = None);
++    dialog(
++        t,
++        "dialog",
++        "Discord Application ID",
++        field.build(),
++        vec![cancel, save],
++    )
++    .modal(true, |app: &mut App| app.overlay = None)
++}
++
++impl App {
++    /// Saves the entered Discord Application ID, or keeps the dialog open if invalid.
++    fn save_discord_id(&mut self) {
++        let Some(Overlay::DiscordId(edit)) = &self.overlay else {
++            return;
++        };
++        let trimmed = edit.text.trim();
++        if trimmed.is_empty() {
++            self.overlay = None;
++            self.send(Command::Set(Setting::Discord(DiscordChoice::ClientId(
++                None,
++            ))));
++        } else if let Some(id) = discord_client_id(trimmed) {
++            self.overlay = None;
++            self.send(Command::Set(Setting::Discord(DiscordChoice::ClientId(
++                Some(id),
++            ))));
++        }
++    }
++}
+diff --git a/crates/sung-desktop/src/discord.rs b/crates/sung-desktop/src/discord.rs
+new file mode 100644
+index 0000000..5f75b2f
+--- /dev/null
++++ b/crates/sung-desktop/src/discord.rs
+@@ -0,0 +1,662 @@
++//! Discord Rich Presence over the local Unix IPC socket.
++//!
++//! Sends a Spotify-style "Listening to" activity (`type: 2`) whenever Discord sharing is turned on
++//! and a valid Application ID is set. Supports native Discord, Flatpak Discord
++//! (`com.discordapp.Discord`), Snap Discord, Vesktop, Canary, and PTB.
++
++use std::io::{Read as _, Write as _};
++use std::os::unix::net::UnixStream;
++use std::path::{Path, PathBuf};
++use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
++
++use serde_json::{Map, Value, json};
++use sung_model::{Discord, Status};
++
++use crate::view::View;
++
++const OP_HANDSHAKE: u32 = 0;
++const OP_FRAME: u32 = 1;
++const OP_CLOSE: u32 = 2;
++const OP_PING: u32 = 3;
++const OP_PONG: u32 = 4;
++
++const ACTIVITY_LISTENING: u8 = 2;
++const MAX_FRAME_BYTES: usize = 1024 * 1024;
++const MAX_TEXT_CHARS: usize = 128;
++const MAX_URL_BYTES: usize = 256;
++const SOCKET_TIMEOUT: Duration = Duration::from_secs(3);
++const RECONNECT_AFTER: Duration = Duration::from_secs(5);
++const JUMP_TOLERANCE_SECS: i64 = 3;
++
++const SUBDIRS: [&str; 6] = [
++    "",
++    "app/com.discordapp.Discord",
++    "app/dev.vencord.Vesktop",
++    "app/com.discordapp.DiscordCanary",
++    "app/com.discordapp.DiscordPTB",
++    "snap.discord",
++];
++
++/// Where to look for Discord's local IPC Unix domain sockets.
++#[derive(Clone, Debug, Default)]
++pub struct DiscordPlaces {
++    /// An explicit socket path (for example from `SUNG_DISCORD_IPC`).
++    pub explicit: Option<PathBuf>,
++    /// Runtime and temp directories searched for native, Flatpak, and Snap Discord sockets.
++    pub roots: Vec<PathBuf>,
++}
++
++/// Keeps Discord informed of what plays. Dropping it clears the activity and closes the socket.
++#[derive(Debug, Default)]
++pub(crate) struct Presence {
++    places: DiscordPlaces,
++    client: Option<Client>,
++    client_id: Option<String>,
++    last: Option<Sent>,
++    last_try: Option<Instant>,
++    nonce: u64,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++struct Sent {
++    status: &'static str,
++    track_id: String,
++    title: String,
++    artist: String,
++    album: String,
++    art: Option<String>,
++    display: u8,
++    show_timestamps: bool,
++    show_paused: bool,
++    start: Option<i64>,
++}
++
++impl Presence {
++    pub(crate) fn new(places: DiscordPlaces) -> Self {
++        Self {
++            places,
++            client: None,
++            client_id: None,
++            last: None,
++            last_try: None,
++            nonce: 0,
++        }
++    }
++
++    /// Updates Discord for `view`. Returns how soon to wake up again if Discord is wanted but
++    /// could not be reached yet.
++    pub(crate) fn look(&mut self, view: &View) -> Option<Duration> {
++        let cfg = &view.snapshot.discord;
++        let Some(client_id) = cfg.client_id.as_deref().filter(|_| cfg.enabled) else {
++            self.clear_and_close();
++            return None;
++        };
++        if self.client_id.as_deref() != Some(client_id) {
++            self.clear_and_close();
++            self.client_id = Some(client_id.to_owned());
++        }
++
++        let now = unix_seconds();
++        let Some((activity, sent)) = build_activity(view, cfg, now) else {
++            self.clear();
++            return None;
++        };
++
++        if self.client.is_none() {
++            let now_instant = Instant::now();
++            if let Some(last_try) = self.last_try {
++                let waited = now_instant.saturating_duration_since(last_try);
++                if waited < RECONNECT_AFTER {
++                    return Some(RECONNECT_AFTER.saturating_sub(waited));
++                }
++            }
++            self.last_try = Some(now_instant);
++            match Client::connect(client_id, &self.places) {
++                Ok(client) => {
++                    self.client = Some(client);
++                    self.last = None;
++                }
++                Err(()) => return Some(RECONNECT_AFTER),
++            }
++        }
++
++        if let Some(previous) = &self.last
++            && same_sent(previous, &sent)
++        {
++            return None;
++        }
++
++        let nonce = self.next_nonce();
++        let sent_ok = self
++            .client
++            .as_mut()
++            .is_some_and(|client| client.set_activity(Some(&activity), &nonce).is_ok());
++        if sent_ok {
++            self.last = Some(sent);
++            None
++        } else {
++            self.client = None;
++            self.last = None;
++            self.last_try = Some(Instant::now());
++            Some(RECONNECT_AFTER)
++        }
++    }
++
++    fn clear(&mut self) {
++        if self.last.is_none() {
++            return;
++        }
++        let nonce = self.next_nonce();
++        let cleared = self
++            .client
++            .as_mut()
++            .is_some_and(|client| client.set_activity(None, &nonce).is_ok());
++        self.last = None;
++        if !cleared {
++            self.client = None;
++        }
++    }
++
++    fn clear_and_close(&mut self) {
++        if let Some(mut client) = self.client.take()
++            && self.last.is_some()
++        {
++            let nonce = self.next_nonce();
++            let _ = client.set_activity(None, &nonce);
++        }
++        self.last = None;
++        self.client_id = None;
++        self.last_try = None;
++    }
++
++    fn next_nonce(&mut self) -> String {
++        self.nonce = self.nonce.wrapping_add(1);
++        format!("sung-{}", self.nonce)
++    }
++}
++
++impl Drop for Presence {
++    fn drop(&mut self) {
++        self.clear_and_close();
++    }
++}
++
++fn same_sent(a: &Sent, b: &Sent) -> bool {
++    let same_time = match (a.start, b.start) {
++        (Some(x), Some(y)) => x.abs_diff(y) < JUMP_TOLERANCE_SECS.unsigned_abs(),
++        (None, None) => true,
++        _ => false,
++    };
++    same_time
++        && a.status == b.status
++        && a.track_id == b.track_id
++        && a.title == b.title
++        && a.artist == b.artist
++        && a.album == b.album
++        && a.art == b.art
++        && a.display == b.display
++        && a.show_timestamps == b.show_timestamps
++        && a.show_paused == b.show_paused
++}
++
++fn unix_seconds() -> i64 {
++    SystemTime::now()
++        .duration_since(UNIX_EPOCH)
++        .ok()
++        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
++        .unwrap_or(0)
++}
++
++/// Clamps a string to Discord's Rich Presence limits (`2..=128` characters).
++fn clamp_text(raw: &str, fallback: &str) -> String {
++    let joined = raw.split_whitespace().collect::<Vec<_>>().join(" ");
++    let mut text = if joined.is_empty() {
++        fallback.to_owned()
++    } else {
++        joined
++    };
++    if text.is_empty() {
++        return text;
++    }
++    if text.chars().count() > MAX_TEXT_CHARS {
++        let mut cut: String = text.chars().take(MAX_TEXT_CHARS - 1).collect();
++        while cut.ends_with(' ') {
++            cut.pop();
++        }
++        cut.push('…');
++        text = cut;
++    }
++    if text.chars().count() == 1 {
++        text.push(' ');
++    }
++    text
++}
++
++fn remote_art(view: &View, enabled: bool) -> Option<String> {
++    if !enabled {
++        return None;
++    }
++    let url = view
++        .snapshot
++        .player
++        .track
++        .as_ref()?
++        .art
++        .as_ref()?
++        .0
++        .as_ref();
++    let is_http = url.starts_with("https://") || url.starts_with("http://");
++    (is_http && url.len() <= MAX_URL_BYTES).then(|| url.to_owned())
++}
++
++fn build_activity(view: &View, cfg: &Discord, now_s: i64) -> Option<(Value, Sent)> {
++    let track = view.snapshot.player.track.as_ref()?;
++    let status = match view.snapshot.player.status {
++        Status::Playing | Status::Loading => "Playing",
++        Status::Paused => "Paused",
++        Status::Idle | Status::Failed(_) => return None,
++    };
++    let is_playing = status == "Playing";
++    if !is_playing && !cfg.show_paused {
++        return None;
++    }
++
++    let title = clamp_text(&track.title, "Unknown track");
++    let artist_raw = track.artist_line();
++    let artist = clamp_text(&artist_raw, "");
++    let album_raw = track
++        .album
++        .as_ref()
++        .map_or("", |album| album.title.as_ref());
++    let art = remote_art(view, cfg.artwork);
++    let display = cfg.display.code();
++
++    let mut activity = Map::new();
++    activity.insert("type".to_owned(), json!(ACTIVITY_LISTENING));
++    activity.insert("status_display_type".to_owned(), json!(display));
++    activity.insert("details".to_owned(), json!(title));
++    if !artist.is_empty() {
++        activity.insert("state".to_owned(), json!(artist));
++    } else if !is_playing {
++        activity.insert("state".to_owned(), json!("Paused"));
++    }
++
++    let mut assets = Map::new();
++    if let Some(url) = &art {
++        assets.insert("large_image".to_owned(), json!(url));
++    }
++    let large_text = if is_playing {
++        clamp_text(album_raw, "Sung")
++    } else if album_raw.is_empty() {
++        "Paused".to_owned()
++    } else {
++        clamp_text(&format!("{album_raw} (Paused)"), "Paused")
++    };
++    if !large_text.is_empty() {
++        assets.insert("large_text".to_owned(), json!(large_text));
++    }
++    if !assets.is_empty() {
++        activity.insert("assets".to_owned(), Value::Object(assets));
++    }
++
++    let start = if is_playing && cfg.timestamps {
++        let position = i64::try_from(view.position(Instant::now()).as_secs()).unwrap_or(0);
++        let start = now_s.saturating_sub(position.max(0));
++        let mut timestamps = Map::new();
++        timestamps.insert("start".to_owned(), json!(start));
++        if let Some(length) = track.duration {
++            let secs = i64::try_from(length.as_secs()).unwrap_or(0);
++            if secs > 0 {
++                timestamps.insert("end".to_owned(), json!(start.saturating_add(secs)));
++            }
++        }
++        activity.insert("timestamps".to_owned(), Value::Object(timestamps));
++        Some(start)
++    } else {
++        None
++    };
++
++    let sent = Sent {
++        status,
++        track_id: view.track_id(),
++        title,
++        artist,
++        album: album_raw.to_owned(),
++        art,
++        display,
++        show_timestamps: cfg.timestamps,
++        show_paused: cfg.show_paused,
++        start,
++    };
++    Some((Value::Object(activity), sent))
++}
++
++/// Lists candidate Discord IPC Unix socket paths (native, Flatpak, Snap, Vesktop).
++fn socket_candidates(explicit: Option<&Path>, roots: &[PathBuf]) -> Vec<PathBuf> {
++    if let Some(path) = explicit {
++        return vec![path.to_path_buf()];
++    }
++    let mut found = Vec::new();
++    for root in roots {
++        for sub in SUBDIRS {
++            let base = if sub.is_empty() {
++                root.clone()
++            } else {
++                root.join(sub)
++            };
++            for idx in 0..10_u8 {
++                let candidate = base.join(format!("discord-ipc-{idx}"));
++                if candidate.exists() && !found.contains(&candidate) {
++                    found.push(candidate);
++                }
++            }
++        }
++    }
++    found
++}
++
++fn find_sockets(places: &DiscordPlaces) -> Vec<PathBuf> {
++    if let Some(path) = places.explicit.as_deref() {
++        return socket_candidates(Some(path), &[]);
++    }
++    let mut roots = Vec::new();
++    for path in &places.roots {
++        if !roots.contains(path) {
++            roots.push(path.clone());
++        }
++    }
++    let tmp = PathBuf::from("/tmp");
++    if !roots.contains(&tmp) {
++        roots.push(tmp);
++    }
++    socket_candidates(None, &roots)
++}
++
++#[derive(Debug)]
++struct Client {
++    stream: UnixStream,
++    supports_display_type: bool,
++}
++
++impl Client {
++    fn connect(client_id: &str, places: &DiscordPlaces) -> Result<Self, ()> {
++        for path in find_sockets(places) {
++            if let Ok(client) = Self::connect_path(&path, client_id) {
++                return Ok(client);
++            }
++        }
++        Err(())
++    }
++
++    fn connect_path(path: &Path, client_id: &str) -> Result<Self, ()> {
++        let stream = UnixStream::connect(path).map_err(|_| ())?;
++        stream
++            .set_read_timeout(Some(SOCKET_TIMEOUT))
++            .map_err(|_| ())?;
++        stream
++            .set_write_timeout(Some(SOCKET_TIMEOUT))
++            .map_err(|_| ())?;
++        let mut client = Self {
++            stream,
++            supports_display_type: true,
++        };
++        let handshake = json!({ "v": 1, "client_id": client_id });
++        client.send_frame(OP_HANDSHAKE, &handshake)?;
++        let (op, data) = client.recv_frame()?;
++        if op == OP_CLOSE || data.get("evt").and_then(Value::as_str) == Some("ERROR") {
++            return Err(());
++        }
++        Ok(client)
++    }
++
++    fn set_activity(&mut self, activity: Option<&Value>, nonce: &str) -> Result<(), ()> {
++        let mut owned = activity.cloned();
++        if !self.supports_display_type
++            && let Some(Value::Object(map)) = owned.as_mut()
++        {
++            map.remove("status_display_type");
++        }
++        let payload = json!({
++            "cmd": "SET_ACTIVITY",
++            "args": {
++                "pid": std::process::id(),
++                "activity": owned,
++            },
++            "nonce": nonce,
++        });
++        self.send_frame(OP_FRAME, &payload)?;
++        for _ in 0..8 {
++            let (op, data) = self.recv_frame()?;
++            if op == OP_CLOSE {
++                return Err(());
++            }
++            let reply_nonce = data.get("nonce").and_then(Value::as_str);
++            if reply_nonce.is_some() && reply_nonce != Some(nonce) {
++                continue;
++            }
++            if data.get("evt").and_then(Value::as_str) == Some("ERROR") {
++                let message = data
++                    .get("data")
++                    .and_then(|value| value.get("message"))
++                    .and_then(Value::as_str)
++                    .unwrap_or_default();
++                if self.supports_display_type
++                    && activity.is_some()
++                    && message.contains("status_display_type")
++                {
++                    self.supports_display_type = false;
++                    return self.set_activity(activity, &format!("{nonce}-retry"));
++                }
++                return Err(());
++            }
++            return Ok(());
++        }
++        Err(())
++    }
++
++    fn send_frame(&mut self, opcode: u32, payload: &Value) -> Result<(), ()> {
++        let body = serde_json::to_vec(payload).map_err(|_| ())?;
++        let length = u32::try_from(body.len()).map_err(|_| ())?;
++        let mut header = [0_u8; 8];
++        if let Some(op_bytes) = header.get_mut(..4) {
++            op_bytes.copy_from_slice(&opcode.to_le_bytes());
++        }
++        if let Some(len_bytes) = header.get_mut(4..8) {
++            len_bytes.copy_from_slice(&length.to_le_bytes());
++        }
++        self.stream.write_all(&header).map_err(|_| ())?;
++        self.stream.write_all(&body).map_err(|_| ())
++    }
++
++    fn recv_frame(&mut self) -> Result<(u32, Value), ()> {
++        for _ in 0..8 {
++            let mut header = [0_u8; 8];
++            self.stream.read_exact(&mut header).map_err(|_| ())?;
++            let op_bytes: [u8; 4] = header.get(..4).and_then(|s| s.try_into().ok()).ok_or(())?;
++            let len_bytes: [u8; 4] = header.get(4..8).and_then(|s| s.try_into().ok()).ok_or(())?;
++            let opcode = u32::from_le_bytes(op_bytes);
++            let length = u32::from_le_bytes(len_bytes) as usize;
++            if length > MAX_FRAME_BYTES {
++                return Err(());
++            }
++            let mut body = vec![0_u8; length];
++            if length > 0 {
++                self.stream.read_exact(&mut body).map_err(|_| ())?;
++            }
++            let data: Value = if body.is_empty() {
++                Value::Object(Map::new())
++            } else {
++                serde_json::from_slice(&body).map_err(|_| ())?
++            };
++            if opcode == OP_PING {
++                self.send_frame(OP_PONG, &data)?;
++                continue;
++            }
++            if opcode == OP_PONG {
++                continue;
++            }
++            return Ok((opcode, data));
++        }
++        Err(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::os::unix::net::UnixListener;
++    use std::sync::Arc;
++    use std::thread;
++
++    use sung_model::{
++        AlbumRef, Art, ArtistRef, Clock, DiscordDisplay, Player, Source, Track, TrackId,
++    };
++
++    use super::*;
++
++    fn playing_view() -> View {
++        let mut view = View::default();
++        let track = Track {
++            id: TrackId("abc12345678".into()),
++            source: Source::YouTube,
++            remote: "abc12345678".into(),
++            title: "Midnight City".into(),
++            artists: vec![ArtistRef {
++                name: "M83".into(),
++                id: None,
++            }],
++            album: Some(AlbumRef {
++                title: "Hurry Up, We're Dreaming".into(),
++                id: None,
++            }),
++            duration: Some(Duration::from_secs(243)),
++            art: Some(Art("https://pictures.test/midnight.jpg".into())),
++            explicit: false,
++        };
++        view.snapshot.player = Arc::new(Player {
++            track: Some(Arc::new(track)),
++            status: Status::Playing,
++            clock: Clock {
++                at: Duration::from_secs(43),
++                taken: Instant::now(),
++                rate: 1.0,
++            },
++            ..Player::default()
++        });
++        view
++    }
++
++    #[test]
++    fn activity_has_listening_type_timestamps_and_remote_art() {
++        let view = playing_view();
++        let cfg = Discord {
++            enabled: true,
++            client_id: Some("123456789012345678".into()),
++            display: DiscordDisplay::Title,
++            timestamps: true,
++            show_paused: true,
++            artwork: true,
++        };
++        let (activity, sent) = build_activity(&view, &cfg, 1_700_000_100).unwrap();
++        assert_eq!(activity["type"], ACTIVITY_LISTENING);
++        assert_eq!(activity["status_display_type"], 2);
++        assert_eq!(activity["details"], "Midnight City");
++        assert_eq!(activity["state"], "M83");
++        assert_eq!(
++            activity["assets"]["large_image"],
++            "https://pictures.test/midnight.jpg"
++        );
++        assert_eq!(activity["assets"]["large_text"], "Hurry Up, We're Dreaming");
++        assert_eq!(activity["timestamps"]["start"], 1_700_000_057);
++        assert_eq!(activity["timestamps"]["end"], 1_700_000_300);
++        assert_eq!(sent.display, 2);
++    }
++
++    #[test]
++    fn clamps_short_and_long_text() {
++        assert_eq!(clamp_text("X", ""), "X ");
++        let long = clamp_text(&"A".repeat(200), "");
++        assert_eq!(long.chars().count(), MAX_TEXT_CHARS);
++        assert!(long.ends_with('…'));
++    }
++
++    #[test]
++    fn finds_flatpak_discord_socket() {
++        let dir = tempfile::tempdir().unwrap();
++        let flatpak = dir.path().join("app/com.discordapp.Discord");
++        std::fs::create_dir_all(&flatpak).unwrap();
++        let sock = flatpak.join("discord-ipc-0");
++        std::fs::write(&sock, b"").unwrap();
++        let found = socket_candidates(None, &[dir.path().to_path_buf()]);
++        assert_eq!(found, vec![sock]);
++    }
++
++    fn read_frame(stream: &mut UnixStream) -> (u32, Value) {
++        let mut header = [0_u8; 8];
++        stream.read_exact(&mut header).unwrap();
++        let op = u32::from_le_bytes(header[..4].try_into().unwrap());
++        let len = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
++        let mut body = vec![0_u8; len];
++        stream.read_exact(&mut body).unwrap();
++        (op, serde_json::from_slice(&body).unwrap())
++    }
++
++    fn write_frame(stream: &mut UnixStream, op: u32, payload: &Value) {
++        let body = serde_json::to_vec(payload).unwrap();
++        let len = u32::try_from(body.len()).unwrap();
++        stream.write_all(&op.to_le_bytes()).unwrap();
++        stream.write_all(&len.to_le_bytes()).unwrap();
++        stream.write_all(&body).unwrap();
++    }
++
++    #[test]
++    fn ipc_handles_ping_and_display_type_fallback() {
++        let dir = tempfile::tempdir().unwrap();
++        let sock = dir.path().join("discord-ipc-0");
++        let listener = UnixListener::bind(&sock).unwrap();
++
++        let server = thread::spawn(move || {
++            let (mut conn, _) = listener.accept().unwrap();
++            let (op, handshake) = read_frame(&mut conn);
++            assert_eq!(op, OP_HANDSHAKE);
++            assert_eq!(handshake["client_id"], "123456789012345678");
++            write_frame(&mut conn, OP_FRAME, &json!({ "evt": "READY" }));
++
++            let (op, set) = read_frame(&mut conn);
++            assert_eq!(op, OP_FRAME);
++            let nonce = set["nonce"].as_str().unwrap().to_owned();
++            write_frame(&mut conn, OP_PING, &json!({ "hi": 1 }));
++            let (pong_op, _) = read_frame(&mut conn);
++            assert_eq!(pong_op, OP_PONG);
++            write_frame(
++                &mut conn,
++                OP_FRAME,
++                &json!({
++                    "evt": "ERROR",
++                    "nonce": nonce,
++                    "data": { "message": "Unknown field status_display_type" }
++                }),
++            );
++
++            let (_, retry) = read_frame(&mut conn);
++            let retry_act = &retry["args"]["activity"];
++            assert!(retry_act.get("status_display_type").is_none());
++            assert_eq!(retry_act["type"], ACTIVITY_LISTENING);
++            write_frame(&mut conn, OP_FRAME, &json!({ "nonce": retry["nonce"] }));
++
++            let (_, clear) = read_frame(&mut conn);
++            assert!(clear["args"]["activity"].is_null());
++            write_frame(&mut conn, OP_FRAME, &json!({ "nonce": clear["nonce"] }));
++        });
++
++        let mut client = Client::connect_path(&sock, "123456789012345678").unwrap();
++        let activity = json!({
++            "type": ACTIVITY_LISTENING,
++            "status_display_type": 2,
++            "details": "Midnight City",
++        });
++        client.set_activity(Some(&activity), "n1").unwrap();
++        client.set_activity(None, "n2").unwrap();
++        drop(client);
++        server.join().unwrap();
++    }
++}
+diff --git a/crates/sung-model/src/discord.rs b/crates/sung-model/src/discord.rs
+new file mode 100644
+index 0000000..2b8c4c7
+--- /dev/null
++++ b/crates/sung-model/src/discord.rs
+@@ -0,0 +1,152 @@
++//! Discord Rich Presence choices: whether to share what plays, with which application, and what
++//! the status card shows.
++
++use std::sync::Arc;
++
++use serde::{Deserialize, Serialize};
++
++/// What Discord shows in the member list beside "Listening to".
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "lowercase")]
++pub enum DiscordDisplay {
++    /// The name of the Discord application (for example, "Sung").
++    #[default]
++    App,
++    /// The artist line of the song.
++    Artist,
++    /// The title of the song.
++    Title,
++}
++
++impl DiscordDisplay {
++    /// All choices in the order shown in Settings.
++    pub const ALL: [Self; 3] = [Self::App, Self::Artist, Self::Title];
++
++    /// The integer value Discord expects in `status_display_type`.
++    pub const fn code(self) -> u8 {
++        match self {
++            Self::App => 0,
++            Self::Artist => 1,
++            Self::Title => 2,
++        }
++    }
++
++    /// The label shown in Settings.
++    pub const fn label(self) -> &'static str {
++        match self {
++            Self::App => "App",
++            Self::Artist => "Artist",
++            Self::Title => "Title",
++        }
++    }
++}
++
++/// Settings for Discord Rich Presence.
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(default)]
++#[expect(
++    clippy::struct_excessive_bools,
++    reason = "each is an independent switch in the Discord settings tab"
++)]
++pub struct Discord {
++    /// Share what plays on Discord.
++    pub enabled: bool,
++    /// Discord Application ID from the Discord Developer Portal.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub client_id: Option<Arc<str>>,
++    /// What appears in the member list after "Listening to".
++    pub display: DiscordDisplay,
++    /// Show elapsed and remaining time while playing.
++    pub timestamps: bool,
++    /// Keep showing the current song while paused.
++    pub show_paused: bool,
++    /// Send HTTPS album artwork URLs when the song provides one.
++    pub artwork: bool,
++}
++
++impl Default for Discord {
++    fn default() -> Self {
++        Self {
++            enabled: false,
++            client_id: None,
++            display: DiscordDisplay::App,
++            timestamps: true,
++            show_paused: true,
++            artwork: true,
++        }
++    }
++}
++
++/// Validates a Discord Application ID: 17 to 22 ASCII digits.
++pub fn discord_client_id(typed: &str) -> Option<Arc<str>> {
++    let id = typed.trim();
++    let len = id.len();
++    let valid = (17..=22).contains(&len) && id.bytes().all(|byte| byte.is_ascii_digit());
++    valid.then(|| id.into())
++}
++
++/// One change to [`Discord`].
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum DiscordChoice {
++    /// Whether to share playback on Discord.
++    Enabled(bool),
++    /// The Discord Application ID, or `None` to clear it.
++    ClientId(Option<Arc<str>>),
++    /// What appears in the member list after "Listening to".
++    Display(DiscordDisplay),
++    /// Whether to show live elapsed and remaining timestamps.
++    Timestamps(bool),
++    /// Whether to keep showing the song when paused.
++    ShowPaused(bool),
++    /// Whether to include HTTPS cover art URLs.
++    Artwork(bool),
++}
++
++impl Discord {
++    /// Brings hand-edited values within valid bounds.
++    pub(crate) fn bounded(self) -> Self {
++        Self {
++            client_id: self.client_id.as_deref().and_then(discord_client_id),
++            ..self
++        }
++    }
++
++    pub(crate) fn apply(&mut self, choice: DiscordChoice) {
++        match choice {
++            DiscordChoice::Enabled(on) => self.enabled = on,
++            DiscordChoice::ClientId(id) => {
++                self.client_id = id.as_deref().and_then(discord_client_id);
++            }
++            DiscordChoice::Display(display) => self.display = display,
++            DiscordChoice::Timestamps(on) => self.timestamps = on,
++            DiscordChoice::ShowPaused(on) => self.show_paused = on,
++            DiscordChoice::Artwork(on) => self.artwork = on,
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn client_id_accepts_only_discord_snowflakes() {
++        assert_eq!(
++            discord_client_id("  123456789012345678 \n").as_deref(),
++            Some("123456789012345678")
++        );
++        assert_eq!(discord_client_id(""), None);
++        assert_eq!(discord_client_id("12345"), None);
++        assert_eq!(discord_client_id("12345678901234567a"), None);
++        assert_eq!(discord_client_id("12345678901234567890123"), None);
++    }
++
++    #[test]
++    fn bounded_drops_invalid_client_id() {
++        let dirty = Discord {
++            client_id: Some("not-an-id".into()),
++            ..Discord::default()
++        };
++        assert_eq!(dirty.bounded().client_id, None);
++    }
++}
