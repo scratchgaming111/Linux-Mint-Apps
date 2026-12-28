@@ -43,7 +43,6 @@ EOF
 
 echo "==> [2/6] Building missing .deb packages..."
 DEB_PROJECTS=(
-  linux-apps/agy-autopilot
   linux-apps/battery-manager
   linux-apps/deb-manager
   linux-apps/env-manager

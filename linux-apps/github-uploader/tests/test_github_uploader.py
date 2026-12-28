@@ -615,10 +615,10 @@ class TestGitUploadEngine(unittest.TestCase):
             bare = root / "remote.git"
             subprocess.run(["git", "init", "--bare", str(bare)], check=True, stdout=subprocess.DEVNULL)
 
-            # Seed remote with agy-autopilot, an app, and a symlink
+            # Seed remote with old-app, an app, and a symlink
             seed = root / "seed"
-            (seed / "linux-apps" / "agy-autopilot").mkdir(parents=True)
-            (seed / "linux-apps" / "agy-autopilot" / "main.py").write_text("old\n", encoding="utf-8")
+            (seed / "linux-apps" / "old-app").mkdir(parents=True)
+            (seed / "linux-apps" / "old-app" / "main.py").write_text("old\n", encoding="utf-8")
             (seed / "linux-apps" / "keep-app").mkdir(parents=True)
             (seed / "linux-apps" / "keep-app" / "app.py").write_text("v1\n", encoding="utf-8")
             os.symlink("app.py", seed / "linux-apps" / "keep-app" / "link.py")
@@ -634,7 +634,7 @@ class TestGitUploadEngine(unittest.TestCase):
                 )
             )
 
-            # Fresh local folder (no .git) with agy-autopilot removed, symlink replaced by regular file, and local .env
+            # Fresh local folder (no .git) with old-app removed, symlink replaced by regular file, and local .env
             local = root / "local"
             (local / "linux-apps" / "keep-app").mkdir(parents=True)
             (local / "linux-apps" / "keep-app" / "app.py").write_text("v2\n", encoding="utf-8")
@@ -645,7 +645,7 @@ class TestGitUploadEngine(unittest.TestCase):
                 selected_folders=[local],
                 remote_url=str(bare),
                 branch="main",
-                commit_message="remove agy-autopilot",
+                commit_message="remove old-app",
                 mode="direct",
                 git_user_name="Tester",
                 git_user_email="tester@example.com",
@@ -659,7 +659,7 @@ class TestGitUploadEngine(unittest.TestCase):
                 remote_url=ctx.exception.remote_url,
                 branch=ctx.exception.branch,
                 sync_mode="mirror",
-                commit_message="remove agy-autopilot",
+                commit_message="remove old-app",
             )
             self.assertTrue(res.pushed)
             # Local .env stays intact on disk and excluded from git
@@ -669,7 +669,7 @@ class TestGitUploadEngine(unittest.TestCase):
                 ["git", "--git-dir", str(bare), "ls-tree", "-r", "--name-only", "main"],
                 text=True,
             ).splitlines()
-            self.assertNotIn("linux-apps/agy-autopilot/main.py", remote_files)
+            self.assertNotIn("linux-apps/old-app/main.py", remote_files)
             self.assertIn("linux-apps/keep-app/app.py", remote_files)
             self.assertIn("linux-apps/keep-app/link.py", remote_files)
             self.assertNotIn(".env", remote_files)
@@ -685,7 +685,7 @@ class TestGitUploadEngine(unittest.TestCase):
                 text=True,
             )
             self.assertIn("remote init", log_out)
-            self.assertIn("remove agy-autopilot", log_out)
+            self.assertIn("remove old-app", log_out)
 
     def test_sync_preserve_unrelated_roots_resolves_typechange_and_keeps_remote_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

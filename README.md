@@ -5,7 +5,6 @@ Collection of 26 projects in `/home/linux/Project`, organized into 4 category fo
 ## Included Projects
 
 ### `linux-apps/`
-- **agy-autopilot** — Password-gated launcher for Antigravity CLI (auto-permissions)
 - **battery-manager** — Native Linux GTK 3 desktop app, CLI, and daemon for laptop battery health and hardware charge thresholds
 - **clip-vault** — Offline encrypted clipboard history & snippet manager (PyQt6 + SQLite + Fernet, sensitive-string detection, CLI)
 - **deb-manager** — System-wide software updater (APT, Flatpak, Snap, Firmware) and local `.deb` package manager
