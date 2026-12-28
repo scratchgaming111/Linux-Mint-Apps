@@ -18,6 +18,7 @@ Debian/Ubuntu/Linux Mint `.deb` packaging project for **[yappologistic/Sung](htt
 - `upstream/` — cloned `https://github.com/yappologistic/Sung` repository (gitignored)
 - `vendor/` — cached release tarball, `SHA256SUMS`, and `ytmusicapi` wheel (gitignored)
 - `packaging/DEBIAN/` — `control.in`, `postinst`, `postrm`
+- `bridge/sung_discord_rpc.py` — Discord Rich Presence ("Listening to") MPRIS bridge (works with native, Flatpak, and Snap Discord)
 - `build-deb.sh` — builds `dist/sung-next_<version>_<arch>.deb`
 - `update-upstream.sh` — pulls latest commits in `upstream/`
 
@@ -57,6 +58,46 @@ sudo apt remove sung-next
 ```
 
 Your settings (`~/.config/sung-next`), library (`~/.local/share/sung-next`), and cache (`~/.cache/sung-next`) are preserved.
+
+## Discord Integration ("Listening to")
+
+Sung includes a Spotify-style Discord Rich Presence bridge (`sung-discord-rpc`, also accessible via `sung-next --discord`). It uses Discord's `Listening` activity type (`type: 2`) with song title, artist, album, live progress bar timestamps, and HTTPS album cover art (via cached iTunes Search API lookup when Sung only exposes a local `file://` cover). Supports native Discord, **Flatpak Discord** (`com.discordapp.Discord`), Snap Discord, Vesktop, Canary, and PTB.
+
+### One-Time Setup
+
+1. Open [Discord Developer Applications](https://discord.com/developers/applications).
+2. Click **New Application** and name it **Sung** (this name appears as `Listening to Sung`).
+3. Copy the **Application ID** from **General Information**.
+4. Configure Sung:
+   ```bash
+   sung-discord-rpc --setup <APPLICATION_ID>
+   ```
+5. Verify it works:
+   ```bash
+   sung-discord-rpc --status
+   sung-discord-rpc --test
+   ```
+
+Once configured, Discord Rich Presence starts automatically whenever you launch `sung-next` and clears automatically when playback stops or Sung closes.
+
+### Useful Options
+
+```bash
+# Change member-list status text: app ("Listening to Sung"), artist, or title
+sung-discord-rpc --display app|artist|title
+
+# Toggle options
+sung-discord-rpc --artwork on|off
+sung-discord-rpc --timestamps on|off
+sung-discord-rpc --paused on|off
+sung-discord-rpc --disable
+sung-discord-rpc --enable
+
+# Same commands also work via sung-next --discord
+sung-next --discord --status
+```
+
+Settings are stored in `~/.config/sung-next/discord.toml` and cached artwork URLs in `~/.cache/sung-next/discord-art.json`.
 
 ## Troubleshooting
 
