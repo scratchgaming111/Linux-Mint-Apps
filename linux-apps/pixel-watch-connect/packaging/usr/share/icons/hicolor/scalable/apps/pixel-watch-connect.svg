@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e2230"/>
+      <stop offset="100%" stop-color="#12141c"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7dcfff"/>
+      <stop offset="100%" stop-color="#7aa2f7"/>
+    </linearGradient>
+  </defs>
+  <!-- Background rounded tile -->
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#bg)" stroke="#2d3348" stroke-width="3"/>
+  <!-- Watch straps -->
+  <rect x="46" y="16" width="36" height="22" rx="8" fill="#2d3348"/>
+  <rect x="46" y="90" width="36" height="22" rx="8" fill="#2d3348"/>
+  <!-- Watch crown -->
+  <rect x="92" y="56" width="8" height="16" rx="3" fill="#7aa2f7"/>
+  <!-- Watch body -->
+  <circle cx="64" cy="64" r="32" fill="#141722" stroke="url(#ring)" stroke-width="4.5"/>
+  <!-- Wireless signal arcs inside watch -->
+  <path d="M48 56 A22 22 0 0 1 80 56" fill="none" stroke="#7dcfff" stroke-width="4" stroke-linecap="round"/>
+  <path d="M54 64 A14 14 0 0 1 74 64" fill="none" stroke="#7aa2f7" stroke-width="4" stroke-linecap="round"/>
+  <!-- Connected dot -->
+  <circle cx="64" cy="73" r="4.5" fill="#4ade80"/>
+</svg>

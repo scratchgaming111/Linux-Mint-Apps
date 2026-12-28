@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Pixel Watch Connect
+GenericName=Wireless ADB & mDNS Connector
+Comment=Connect to Google Pixel Watch 5 & Pixel 10 wirelessly via mDNS hostname or IP:port
+Exec=/usr/bin/pixel-watch-connect
+Icon=pixel-watch-connect
+Terminal=false
+Categories=Utility;
+Keywords=adb;watch;pixel;pixel10;wearos;wireless;mdns;avahi;local;
+StartupNotify=true

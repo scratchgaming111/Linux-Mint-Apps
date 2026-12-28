@@ -46,6 +46,7 @@ class UploadRequest:
     github_username: str = ""
     token: str = ""
     pull_if_remote_exists: bool = False
+    sync_mode: str = "preserve"  # "preserve" | "mirror"
     dry_run: bool = False
     staging_root: Path | None = None
     exclude_env_files: bool = True
@@ -443,6 +444,148 @@ def _is_non_fast_forward_rejection(push_out: str) -> bool:
     )
 
 
+def _commit_message_for_head(
+    workspace: Path,
+    *,
+    env: dict[str, str],
+    token: str,
+    fallback: str = "sync local changes",
+) -> str:
+    """Read the commit message of HEAD, or return fallback if unavailable."""
+    rc, out = _run_git(
+        ["log", "-1", "--format=%B", "HEAD"],
+        cwd=workspace,
+        env=env,
+        token=token,
+        log=lambda _m: None,
+        check=False,
+    )
+    msg = out.strip() if rc == 0 else ""
+    return msg or fallback
+
+
+def _create_commit_on_parent(
+    workspace: Path,
+    *,
+    tree_sha: str,
+    parent_ref: str,
+    message: str,
+    env: dict[str, str],
+    token: str,
+    log: LogCallback,
+    cancel_event: threading.Event | None = None,
+) -> str:
+    """Create a commit object with tree_sha and single parent_ref, returning its SHA."""
+    proc = subprocess.run(
+        ["git", "commit-tree", tree_sha, "-p", parent_ref, "-F", "-"],
+        cwd=str(workspace),
+        env=env,
+        input=message.rstrip("\n") + "\n",
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if cancel_event and cancel_event.is_set():
+        raise UploadError("Upload cancelled by user.")
+    if proc.returncode != 0:
+        err = redact_secrets((proc.stderr or proc.stdout or "").strip(), token)
+        raise UploadError(f"git commit-tree failed (exit {proc.returncode}): {err}")
+    commit_sha = proc.stdout.strip()
+    log(f"Created commit {commit_sha[:9]} on top of {parent_ref}.")
+    return commit_sha
+
+
+def _build_overlay_tree(
+    workspace: Path,
+    *,
+    base_ref: str,
+    overlay_ref: str,
+    env: dict[str, str],
+    token: str,
+) -> str:
+    """Overlay overlay_ref entries onto base_ref, letting overlay win on type/dir/file conflicts."""
+
+    def _ls_tree(ref: str) -> dict[bytes, tuple[bytes, bytes, bytes]]:
+        proc = subprocess.run(
+            ["git", "ls-tree", "-r", "-z", ref],
+            cwd=str(workspace),
+            env=env,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            err = redact_secrets(proc.stderr.decode("utf-8", errors="replace").strip(), token)
+            raise UploadError(f"git ls-tree {ref} failed (exit {proc.returncode}): {err}")
+        entries: dict[bytes, tuple[bytes, bytes, bytes]] = {}
+        for rec in proc.stdout.split(b"\0"):
+            if not rec or b"\t" not in rec:
+                continue
+            meta, path = rec.split(b"\t", 1)
+            parts = meta.split(b" ")
+            if len(parts) != 3:
+                continue
+            entries[path] = (parts[0], parts[1], parts[2])
+        return entries
+
+    base_entries = _ls_tree(base_ref)
+    overlay_entries = _ls_tree(overlay_ref)
+
+    overlay_paths = set(overlay_entries)
+    overlay_parent_dirs: set[bytes] = set()
+    for p in overlay_paths:
+        idx = p.find(b"/")
+        while idx != -1:
+            overlay_parent_dirs.add(p[:idx])
+            idx = p.find(b"/", idx + 1)
+
+    merged: dict[bytes, tuple[bytes, bytes, bytes]] = {}
+    for bpath, bval in base_entries.items():
+        if bpath in overlay_paths or bpath in overlay_parent_dirs:
+            continue
+        # Drop remote children when overlay replaces a directory with a file/symlink/gitlink.
+        blocked = False
+        idx = bpath.find(b"/")
+        while idx != -1:
+            if bpath[:idx] in overlay_paths:
+                blocked = True
+                break
+            idx = bpath.find(b"/", idx + 1)
+        if not blocked:
+            merged[bpath] = bval
+    merged.update(overlay_entries)
+
+    index_lines = b"".join(
+        mode + b" " + sha + b"\t" + path + b"\0"
+        for path, (mode, _otype, sha) in sorted(merged.items())
+    )
+    with tempfile.TemporaryDirectory(prefix="ghu_idx_") as tmpdir:
+        idx_env = env.copy()
+        idx_env["GIT_INDEX_FILE"] = str(Path(tmpdir) / "index")
+        upd = subprocess.run(
+            ["git", "update-index", "-z", "--index-info"],
+            cwd=str(workspace),
+            env=idx_env,
+            input=index_lines,
+            capture_output=True,
+            check=False,
+        )
+        if upd.returncode != 0:
+            err = redact_secrets(upd.stderr.decode("utf-8", errors="replace").strip(), token)
+            raise UploadError(f"git update-index failed (exit {upd.returncode}): {err}")
+        wt = subprocess.run(
+            ["git", "write-tree"],
+            cwd=str(workspace),
+            env=idx_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if wt.returncode != 0:
+            err = redact_secrets((wt.stderr or wt.stdout or "").strip(), token)
+            raise UploadError(f"git write-tree failed (exit {wt.returncode}): {err}")
+        return wt.stdout.strip()
+
+
 def _sync_remote_branch_in_env(
     workspace: Path,
     *,
@@ -450,9 +593,11 @@ def _sync_remote_branch_in_env(
     env: dict[str, str],
     token: str,
     log: LogCallback,
+    sync_mode: str = "preserve",
+    commit_message: str = "",
     cancel_event: threading.Event | None = None,
 ) -> bool:
-    """Fetch origin/<branch> and rebase local commits onto it, handling unrelated histories."""
+    """Fetch origin/<branch> and sync local commits onto it using 'preserve' or 'mirror' mode."""
     rc_ls, out_ls = _run_git(
         ["ls-remote", "--heads", "origin", branch],
         cwd=workspace,
@@ -517,6 +662,44 @@ def _sync_remote_branch_in_env(
         log(f"Local {branch} already includes {remote_ref}.")
         return False
 
+    if sync_mode == "mirror":
+        rc_tree, tree_sha = _run_git(
+            ["rev-parse", "HEAD^{tree}"],
+            cwd=workspace,
+            env=env,
+            token=token,
+            log=lambda _m: None,
+            check=False,
+        )
+        if rc_tree != 0 or not tree_sha.strip():
+            raise UploadError(f"Failed to read local HEAD tree: {tree_sha}")
+        msg = commit_message.strip() or _commit_message_for_head(
+            workspace, env=env, token=token, fallback="sync local folder"
+        )
+        log(
+            f"Mirroring local folder state onto {remote_ref} "
+            "(preserves remote commit history and applies local deletions)..."
+        )
+        new_commit = _create_commit_on_parent(
+            workspace,
+            tree_sha=tree_sha.strip(),
+            parent_ref=remote_ref,
+            message=msg,
+            env=env,
+            token=token,
+            log=log,
+            cancel_event=cancel_event,
+        )
+        _run_git(
+            ["reset", "--soft", new_commit],
+            cwd=workspace,
+            env=env,
+            token=token,
+            log=log,
+            cancel_event=cancel_event,
+        )
+        return True
+
     rc_base, _ = _run_git(
         ["merge-base", "HEAD", remote_ref],
         cwd=workspace,
@@ -554,6 +737,43 @@ def _sync_remote_branch_in_env(
             log=lambda _m: None,
             check=False,
         )
+        if rc_base != 0:
+            # Unrelated-history typechange (symlink vs file), dir/file, or gitlink conflicts
+            # cannot be auto-resolved by `rebase -X theirs`. Overlay local tree onto remote.
+            log(
+                f"Rebase hit non-text conflict(s) (e.g. symlink/file typechange); "
+                f"overlaying local files onto {remote_ref} while preserving remote-only files..."
+            )
+            overlay_tree = _build_overlay_tree(
+                workspace,
+                base_ref=remote_ref,
+                overlay_ref="HEAD",
+                env=env,
+                token=token,
+            )
+            msg = commit_message.strip() or _commit_message_for_head(
+                workspace, env=env, token=token, fallback="sync local folder"
+            )
+            new_commit = _create_commit_on_parent(
+                workspace,
+                tree_sha=overlay_tree,
+                parent_ref=remote_ref,
+                message=msg,
+                env=env,
+                token=token,
+                log=log,
+                cancel_event=cancel_event,
+            )
+            _run_git(
+                ["checkout", "-B", branch, new_commit],
+                cwd=workspace,
+                env=env,
+                token=token,
+                log=log,
+                cancel_event=cancel_event,
+            )
+            return True
+
         raise UploadError(
             f"Failed to rebase local commits onto {remote_ref} (rebase aborted): {out_reb}"
         )
@@ -609,10 +829,12 @@ def sync_and_push_branch(
     github_username: str = "",
     token: str = "",
     used_staging: bool = False,
+    sync_mode: str = "preserve",
+    commit_message: str = "",
     log: LogCallback | None = None,
     cancel_event: threading.Event | None = None,
 ) -> UploadResult:
-    """Fetch remote branch, rebase local commits onto it (even across unrelated roots), and push."""
+    """Fetch remote branch, sync local commits onto it ('preserve' or 'mirror'), and push."""
     emit = log or (lambda _m: None)
     commands_run: list[str] = []
     with _AskPassContext(github_username, token) as env:
@@ -632,9 +854,14 @@ def sync_and_push_branch(
             env=env,
             token=token,
             log=emit,
+            sync_mode=sync_mode,
+            commit_message=commit_message,
             cancel_event=cancel_event,
         ):
-            commands_run.append(f"git pull --rebase origin {branch}")
+            if sync_mode == "mirror":
+                commands_run.append(f"git commit-tree HEAD^{{tree}} -p origin/{branch}")
+            else:
+                commands_run.append(f"git pull --rebase origin {branch}")
 
         _push_with_error_handling(
             workspace,
@@ -992,9 +1219,14 @@ def execute_upload(
                 env=env,
                 token=request.token,
                 log=emit,
+                sync_mode=request.sync_mode,
+                commit_message=commit_msg,
                 cancel_event=cancel_event,
             ):
-                commands_run.append(f"git pull --rebase origin {branch}")
+                if request.sync_mode == "mirror":
+                    commands_run.append(f"git commit-tree HEAD^{{tree}} -p origin/{branch}")
+                else:
+                    commands_run.append(f"git pull --rebase origin {branch}")
 
         _push_with_error_handling(
             workspace,

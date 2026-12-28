@@ -58,6 +58,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Fetch and rebase onto remote branch before pushing if it already exists.",
     )
     parser.add_argument(
+        "--mirror-local",
+        action="store_true",
+        help="Match the remote branch to your local folder state (applies deletions while preserving commit history).",
+    )
+    parser.add_argument(
         "--include-deb",
         action="store_true",
         help="Include *.deb build packages instead of ignoring them.",
@@ -212,7 +217,8 @@ def _run_cli(args: argparse.Namespace, cfg_mgr: ConfigManager | None = None) -> 
         git_user_email=cfg.git_user_email,
         github_username=cfg.github_username,
         token="" if cfg.auth_mode == "system_git" else token,
-        pull_if_remote_exists=bool(args.pull_rebase),
+        pull_if_remote_exists=bool(args.pull_rebase or args.mirror_local),
+        sync_mode="mirror" if args.mirror_local else "preserve",
         dry_run=args.dry_run,
         exclude_env_files=exclude_env,
         generate_env_guide=exclude_env,
@@ -231,7 +237,7 @@ def _run_cli(args: argparse.Namespace, cfg_mgr: ConfigManager | None = None) -> 
         return 1
     except RemoteRejectedError as exc:
         print(f"Error: {exc}", file=sys.stderr)
-        print("Tip: Re-run with --pull-rebase to sync with the remote branch before pushing.", file=sys.stderr)
+        print("Tip: Re-run with --mirror-local (applies deletions) or --pull-rebase (keeps remote-only files).", file=sys.stderr)
         return 1
     except UploadError as exc:
         print(f"Error: {exc}", file=sys.stderr)

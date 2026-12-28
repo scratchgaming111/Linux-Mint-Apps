@@ -609,6 +609,147 @@ class TestGitUploadEngine(unittest.TestCase):
             # Rebase must have been cleanly aborted
             self.assertFalse((fresh / ".git" / "rebase-merge").exists())
 
+    def test_sync_mirror_local_deletes_removed_folder_and_preserves_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bare = root / "remote.git"
+            subprocess.run(["git", "init", "--bare", str(bare)], check=True, stdout=subprocess.DEVNULL)
+
+            # Seed remote with agy-autopilot, an app, and a symlink
+            seed = root / "seed"
+            (seed / "linux-apps" / "agy-autopilot").mkdir(parents=True)
+            (seed / "linux-apps" / "agy-autopilot" / "main.py").write_text("old\n", encoding="utf-8")
+            (seed / "linux-apps" / "keep-app").mkdir(parents=True)
+            (seed / "linux-apps" / "keep-app" / "app.py").write_text("v1\n", encoding="utf-8")
+            os.symlink("app.py", seed / "linux-apps" / "keep-app" / "link.py")
+            execute_upload(
+                UploadRequest(
+                    selected_folders=[seed],
+                    remote_url=str(bare),
+                    branch="main",
+                    commit_message="remote init",
+                    mode="direct",
+                    git_user_name="Tester",
+                    git_user_email="tester@example.com",
+                )
+            )
+
+            # Fresh local folder (no .git) with agy-autopilot removed, symlink replaced by regular file, and local .env
+            local = root / "local"
+            (local / "linux-apps" / "keep-app").mkdir(parents=True)
+            (local / "linux-apps" / "keep-app" / "app.py").write_text("v2\n", encoding="utf-8")
+            (local / "linux-apps" / "keep-app" / "link.py").write_text("regular\n", encoding="utf-8")
+            (local / ".env").write_text("SECRET=123\n", encoding="utf-8")
+
+            req = UploadRequest(
+                selected_folders=[local],
+                remote_url=str(bare),
+                branch="main",
+                commit_message="remove agy-autopilot",
+                mode="direct",
+                git_user_name="Tester",
+                git_user_email="tester@example.com",
+                pull_if_remote_exists=False,
+            )
+            with self.assertRaises(RemoteRejectedError) as ctx:
+                execute_upload(req)
+
+            res = sync_and_push_branch(
+                ctx.exception.workspace_dir,
+                remote_url=ctx.exception.remote_url,
+                branch=ctx.exception.branch,
+                sync_mode="mirror",
+                commit_message="remove agy-autopilot",
+            )
+            self.assertTrue(res.pushed)
+            # Local .env stays intact on disk and excluded from git
+            self.assertEqual((local / ".env").read_text(encoding="utf-8"), "SECRET=123\n")
+
+            remote_files = subprocess.check_output(
+                ["git", "--git-dir", str(bare), "ls-tree", "-r", "--name-only", "main"],
+                text=True,
+            ).splitlines()
+            self.assertNotIn("linux-apps/agy-autopilot/main.py", remote_files)
+            self.assertIn("linux-apps/keep-app/app.py", remote_files)
+            self.assertIn("linux-apps/keep-app/link.py", remote_files)
+            self.assertNotIn(".env", remote_files)
+
+            link_entry = subprocess.check_output(
+                ["git", "--git-dir", str(bare), "ls-tree", "main", "linux-apps/keep-app/link.py"],
+                text=True,
+            )
+            self.assertTrue(link_entry.startswith("100644 blob "), link_entry)
+
+            log_out = subprocess.check_output(
+                ["git", "--git-dir", str(bare), "log", "main", "--oneline"],
+                text=True,
+            )
+            self.assertIn("remote init", log_out)
+            self.assertIn("remove agy-autopilot", log_out)
+
+    def test_sync_preserve_unrelated_roots_resolves_typechange_and_keeps_remote_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bare = root / "remote.git"
+            subprocess.run(["git", "init", "--bare", str(bare)], check=True, stdout=subprocess.DEVNULL)
+
+            seed = root / "seed"
+            (seed / "icons").mkdir(parents=True)
+            (seed / "icons" / "target.svg").write_text("<svg/>\n", encoding="utf-8")
+            os.symlink("target.svg", seed / "icons" / "alias.svg")
+            (seed / "remote_only.txt").write_text("keep\n", encoding="utf-8")
+            (seed / "dir_or_file").mkdir()
+            (seed / "dir_or_file" / "nested.txt").write_text("nested\n", encoding="utf-8")
+            execute_upload(
+                UploadRequest(
+                    selected_folders=[seed],
+                    remote_url=str(bare),
+                    branch="main",
+                    commit_message="remote icons",
+                    mode="direct",
+                    git_user_name="Tester",
+                    git_user_email="tester@example.com",
+                )
+            )
+
+            # Unrelated local folder replaces symlink with regular file and dir with file
+            local = root / "local"
+            (local / "icons").mkdir(parents=True)
+            (local / "icons" / "target.svg").write_text("<svg id='v2'/>\n", encoding="utf-8")
+            (local / "icons" / "alias.svg").write_text("", encoding="utf-8")
+            (local / "dir_or_file").write_text("now a file\n", encoding="utf-8")
+            (local / ".env").write_text("TOKEN=abc\n", encoding="utf-8")
+
+            res = execute_upload(
+                UploadRequest(
+                    selected_folders=[local],
+                    remote_url=str(bare),
+                    branch="main",
+                    commit_message="local overlay",
+                    mode="direct",
+                    git_user_name="Tester",
+                    git_user_email="tester@example.com",
+                    pull_if_remote_exists=True,
+                    sync_mode="preserve",
+                )
+            )
+            self.assertTrue(res.pushed)
+            self.assertTrue((local / "remote_only.txt").is_file())
+            self.assertFalse((local / "icons" / "alias.svg").is_symlink())
+            self.assertTrue((local / "dir_or_file").is_file())
+            self.assertEqual((local / "dir_or_file").read_text(encoding="utf-8"), "now a file\n")
+            self.assertEqual((local / ".env").read_text(encoding="utf-8"), "TOKEN=abc\n")
+            self.assertFalse((local / ".git" / "rebase-merge").exists())
+
+            remote_files = subprocess.check_output(
+                ["git", "--git-dir", str(bare), "ls-tree", "-r", "--name-only", "main"],
+                text=True,
+            ).splitlines()
+            self.assertIn("remote_only.txt", remote_files)
+            self.assertIn("dir_or_file", remote_files)
+            self.assertNotIn("dir_or_file/nested.txt", remote_files)
+            self.assertNotIn(".env", remote_files)
+
     def test_staging_handles_symlinks_and_run_git_cancels_promptly(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

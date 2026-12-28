@@ -425,6 +425,11 @@ class MainWindow(QMainWindow):
         self.chk_include_deb = QCheckBox("Include .deb packages")
         self.chk_include_deb.setChecked(self.cfg.include_deb_files)
         self.chk_pull_rebase = QCheckBox("Pull --rebase if remote exists")
+        self.chk_mirror_local = QCheckBox("Match local deletions")
+        self.chk_mirror_local.setToolTip(
+            "When syncing with an existing remote branch, match your local folder exactly "
+            "(deletes removed files/folders on GitHub while keeping commit history)."
+        )
         self.chk_auto_releases = QCheckBox("Auto-upload new .deb versions to Releases")
         self.chk_auto_releases.setChecked(self.cfg.auto_upload_releases)
         self.chk_auto_releases.setToolTip(
@@ -432,6 +437,7 @@ class MainWindow(QMainWindow):
         )
         opts_row2.addWidget(self.chk_include_deb)
         opts_row2.addWidget(self.chk_pull_rebase)
+        opts_row2.addWidget(self.chk_mirror_local)
         opts_row2.addWidget(self.chk_auto_releases)
         opts_row2.addStretch(1)
         setup_layout.addLayout(opts_row2)
@@ -1257,7 +1263,8 @@ class MainWindow(QMainWindow):
             git_user_email=self.git_email_edit.text().strip(),
             github_username=self.cfg.github_username,
             token=token,
-            pull_if_remote_exists=self.chk_pull_rebase.isChecked(),
+            pull_if_remote_exists=self.chk_pull_rebase.isChecked() or self.chk_mirror_local.isChecked(),
+            sync_mode="mirror" if self.chk_mirror_local.isChecked() else "preserve",
             dry_run=dry_run,
             exclude_env_files=self.chk_exclude_env.isChecked(),
             generate_env_guide=self.chk_exclude_env.isChecked(),
@@ -1408,23 +1415,35 @@ class MainWindow(QMainWindow):
                         self._fix_email_and_retry(exc.workspace_dir, noreply, branch)
                         return
             elif isinstance(exc, RemoteRejectedError):
-                reply = QMessageBox.question(
-                    self,
-                    "Remote Branch Already Has Commits",
+                box = QMessageBox(self)
+                box.setIcon(QMessageBox.Icon.Question)
+                box.setWindowTitle("Remote Branch Already Has Commits")
+                box.setText(
                     f"GitHub rejected the push to '{exc.branch}' because the remote repository "
                     f"already contains commits not present in:\n{exc.workspace_dir}\n\n"
-                    f"Fetch origin/{exc.branch}, rebase your local commit(s) onto it "
-                    f"(preserving remote-only files while keeping your local changes on unrelated-history conflicts), "
-                    f"and retry the push now?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.Yes,
+                    "Choose how to sync while keeping all remote commit history:"
                 )
-                if reply == QMessageBox.StandardButton.Yes:
+                mirror_btn = box.addButton(
+                    "Match Local Folder (Apply Deletions)",
+                    QMessageBox.ButtonRole.AcceptRole,
+                )
+                preserve_btn = box.addButton(
+                    "Merge & Keep Remote-Only Files",
+                    QMessageBox.ButtonRole.ActionRole,
+                )
+                box.addButton(QMessageBox.StandardButton.Cancel)
+                box.setDefaultButton(mirror_btn)
+                box.exec()
+                clicked = box.clickedButton()
+                if clicked is mirror_btn or clicked is preserve_btn:
+                    chosen_mode = "mirror" if clicked is mirror_btn else "preserve"
                     self._sync_remote_and_retry(
                         exc.workspace_dir,
                         remote_url=exc.remote_url,
                         branch=exc.branch,
                         used_staging=exc.used_staging,
+                        sync_mode=chosen_mode,
+                        commit_message=self.commit_msg_edit.text().strip(),
                     )
                     return
             QMessageBox.critical(self, "Upload Failed", str(exc))
@@ -1438,6 +1457,8 @@ class MainWindow(QMainWindow):
         remote_url: str,
         branch: str,
         used_staging: bool,
+        sync_mode: str = "preserve",
+        commit_message: str = "",
     ) -> None:
         token = "" if self.cfg.auth_mode == "system_git" else self.cfg_mgr.get_token()
         self._cancel_event = threading.Event()
@@ -1445,7 +1466,9 @@ class MainWindow(QMainWindow):
         self.dry_run_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
         self.progress_bar.setRange(0, 0)
-        self._append_log(f"Syncing {workspace} with origin/{branch} and retrying push...")
+        self._append_log(
+            f"Syncing {workspace} with origin/{branch} (mode={sync_mode}) and retrying push..."
+        )
 
         def task(emit: Callable[[str], None]) -> Any:
             return sync_and_push_branch(
@@ -1455,6 +1478,8 @@ class MainWindow(QMainWindow):
                 github_username=self.cfg.github_username,
                 token=token,
                 used_staging=used_staging,
+                sync_mode=sync_mode,
+                commit_message=commit_message,
                 log=emit,
                 cancel_event=self._cancel_event,
             )

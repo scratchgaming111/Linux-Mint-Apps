@@ -27,7 +27,7 @@ github-uploader --list-repos                            # List accessible GitHub
 github-uploader --sync-releases                         # Create GitHub Releases & upload new dist/*.deb versions
 github-uploader --sync-releases --dry-run               # Preview new releases without uploading
 github-uploader --recommend                             # Print smart repo setup recommendations
-github-uploader --cli --pull-rebase --dry-run           # Preview commands without pushing
+github-uploader --cli --mirror-local --message "sync"  # Match local deletions while keeping history
 github-uploader --cli --create-repo --message "init"    # Create recommended repo and push
 ```
 
@@ -37,10 +37,10 @@ github-uploader --cli --create-repo --message "init"    # Create recommended rep
 ./build-deb.sh
 ```
 
-The built package is written to `dist/github-uploader_1.4.0_all.deb`.
+The built package is written to `dist/github-uploader_1.4.1_all.deb`.
 
 ## Install
 
 ```bash
-sudo apt install ./dist/github-uploader_1.4.0_all.deb
+sudo apt install ./dist/github-uploader_1.4.1_all.deb
 ```

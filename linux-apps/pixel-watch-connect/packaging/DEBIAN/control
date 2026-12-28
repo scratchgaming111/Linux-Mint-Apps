@@ -1,0 +1,16 @@
+Package: pixel-watch-connect
+Version: 1.1.0
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0
+Recommends: adb | android-tools-adb, avahi-utils, libnss-mdns
+Maintainer: linux <linux@localhost>
+Description: Wireless ADB connector for Pixel Watch 5 & Pixel 10 (mDNS & IP:port)
+ Pixel Watch Connect is a dark-themed GTK 3 desktop app and CLI tool for
+ pairing and connecting to a Google Pixel Watch 5, Google Pixel 10, or any
+ Wear OS / Android device over Wireless debugging. Includes preconfigured
+ device profiles for Google Pixel Watch 5 (Android_1ME5AXEE.local:4304 /
+ 192.168.0.165:43047) and Google Pixel 10 (Android_8Y5S1W6P.local:37625 /
+ 192.168.0.102:37625), automatic .local resolution via Avahi, mDNS
+ discovery, 6-digit pairing, custom profiles, and history.
