@@ -136,6 +136,17 @@ else
         exit 1
     fi
     echo "Building $PKG_NAME $VERSION from source in $UPSTREAM_DIR ..."
+    if [ -d "$ROOT_DIR/patches" ]; then
+        for patch_file in "$ROOT_DIR/patches/"*.patch; do
+            [ -f "$patch_file" ] || continue
+            if git -C "$UPSTREAM_DIR" apply --reverse --check "$patch_file" >/dev/null 2>&1; then
+                echo "Patch already applied: $(basename "$patch_file")"
+            else
+                echo "Applying patch: $(basename "$patch_file")"
+                git -C "$UPSTREAM_DIR" apply "$patch_file"
+            fi
+        done
+    fi
     (cd "$UPSTREAM_DIR" && cargo xtask install --prefix /usr --destdir "$STAGE_DIR")
     if [ -f "$UPSTREAM_DIR/README.md" ]; then
         install -D -m 0644 "$UPSTREAM_DIR/README.md" "$STAGE_DIR/usr/share/doc/${PKG_NAME}/README.md"

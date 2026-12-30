@@ -1,0 +1,483 @@
+diff --git a/crates/sung-app/src/fold.rs b/crates/sung-app/src/fold.rs
+index f07e426..710e2b7 100644
+--- a/crates/sung-app/src/fold.rs
++++ b/crates/sung-app/src/fold.rs
+@@ -23,14 +23,19 @@ pub enum Part {
+     Lyrics,
+     /// Likes the song.
+     Like,
++    /// Inline five-star rating row.
++    Stars,
+     /// Shuffle.
+     Shuffle,
+     /// Repeat.
+     Repeat,
+ }
+ 
++/// Width reserved for the inline 5-star rating row in the player bar.
++pub const STARS_WIDE: f32 = 5.0 * 24.0;
++
+ /// The order in which parts join.
+-const ORDER: [Part; 9] = [
++const ORDER: [Part; 10] = [
+     Part::Next,
+     Part::Previous,
+     Part::Seek,
+@@ -38,6 +43,7 @@ const ORDER: [Part; 9] = [
+     Part::Volume,
+     Part::Lyrics,
+     Part::Like,
++    Part::Stars,
+     Part::Shuffle,
+     Part::Repeat,
+ ];
+@@ -82,6 +88,7 @@ pub fn fold(width: f32) -> Fold {
+         let (need, floor) = match part {
+             Part::Next | Part::Previous => (metrics::TARGET, least),
+             Part::Seek => (metrics::SEEK_LEAST + SEEK_GAP, less),
++            Part::Stars => (STARS_WIDE + space::XS, less),
+             _ => (metrics::TARGET, less),
+         };
+         if room - need < floor {
+diff --git a/crates/sung-app/src/player.rs b/crates/sung-app/src/player.rs
+index e140315..7e8eb9b 100644
+--- a/crates/sung-app/src/player.rs
++++ b/crates/sung-app/src/player.rs
+@@ -115,7 +115,7 @@ fn button(side: Side) -> &'static str {
+ }
+ 
+ /// The player bar (M `/components/toolbars`, docked, with rounded ends).
+-fn bar(app: &App, group: &mut Group, track: &Track, span: Span) -> El {
++fn bar(app: &App, group: &mut Group, track: &Arc<Track>, span: Span) -> El {
+     let (glass, t) = glass(app);
+     let t = &t;
+     let fold = fold(span.width);
+@@ -137,6 +137,10 @@ fn bar(app: &App, group: &mut Group, track: &Track, span: Span) -> El {
+         .child(stands(app, song(app, t, track, fold.title, !has(Part::Seek))))
+         .child(el().w(space::M))
+         .children(has(Part::Like).then(|| part(app, buttons.like(track))))
++        .children(
++            (has(Part::Stars) && app.takes_stars(track) && app.now.settings.desk.stars_in_bar)
++                .then(|| part(app, buttons.star_row(track).ml(space::XS))),
++        )
+         .children(has(Part::Shuffle).then(|| part(app, buttons.shuffle())))
+         .children(has(Part::Previous).then(|| part(app, buttons.previous())))
+         .child(stands(app, buttons.play().mx(space::XS)))
+@@ -314,6 +318,19 @@ impl Buttons<'_> {
+             .on_press(App::like)
+     }
+ 
++    /// Five inline clickable stars for quick rating right in the player bar.
++    pub(crate) fn star_row(&self, track: &Arc<Track>) -> El {
++        crate::taste::star_bar(
++            self.app,
++            self.t,
++            &self.key("star"),
++            track,
++            18.0,
++            24.0,
++            false,
++        )
++    }
++
+     /// Opens the choice of stars.
+     pub(crate) fn star(&self, track: &Arc<Track>) -> El {
+         let button = self.icon("stars", crate::taste::star_glyph(self.app, track), "Rate");
+diff --git a/crates/sung-app/src/playing.rs b/crates/sung-app/src/playing.rs
+index 1ff81d2..41268c6 100644
+--- a/crates/sung-app/src/playing.rs
++++ b/crates/sung-app/src/playing.rs
+@@ -454,8 +454,23 @@ fn column(app: &App, t: &Theme, track: &Arc<Track>, cover: f32) -> El {
+                 .child(line(&*track.title, type_scale::TITLE_LARGE, t.on_surface))
+                 .child(player::unseen(app, t, artist)),
+         )
+-        .children((app.now.settings.desk.stars).then(|| resting(app, page.star(track))))
+         .child(resting(app, page.like(track).mr(-GLYPH_IN)));
++    let inline_stars = (app.takes_stars(track) && app.now.settings.desk.stars_on_page).then(|| {
++        resting(
++            app,
++            crate::taste::star_bar(
++                app,
++                t,
++                "page star",
++                track,
++                22.0,
++                30.0,
++                app.now.settings.desk.stars_show_label,
++            )
++            .mt(space::XS)
++            .ml(-space::XXS),
++        )
++    });
+     // The volume takes what the four buttons leave, if that is enough to aim at.
+     let level = cover + 2.0 * GLYPH_IN - 4.0 * metrics::TARGET - 2.0 * space::S;
+     let rest = row()
+@@ -478,6 +493,7 @@ fn column(app: &App, t: &Theme, track: &Arc<Track>, cover: f32) -> El {
+         )
+         .child(el().h(space::XL))
+         .child(title)
++        .children(inline_stars)
+         .child(el().h(space::S))
+         .child(resting(app, seek(app, t, track, cover, true)))
+         .child(el().h(space::S))
+diff --git a/crates/sung-app/src/sections.rs b/crates/sung-app/src/sections.rs
+index 3fa2b8c..dc7a6ee 100644
+--- a/crates/sung-app/src/sections.rs
++++ b/crates/sung-app/src/sections.rs
+@@ -5,7 +5,8 @@ use std::cell::Cell;
+ 
+ use rune::{El, Tx, col, el, icon, row};
+ use sung_assets::{
+-    DESKTOP, Glyph, HARD_DRIVE, HOME_OUTLINE, LIBRARY_OUTLINE, LYRICS, PALETTE, SOURCES, VOLUME,
++    DESKTOP, Glyph, HARD_DRIVE, HOME_OUTLINE, LIBRARY_OUTLINE, LYRICS, PALETTE, SOURCES, STAR,
++    VOLUME,
+ };
+ use sung_theme::{metrics, motion, shape, space, state, type_scale};
+ use sung_ui::{line, ring, side_marker};
+@@ -15,13 +16,14 @@ use crate::parts::{bottom, page_key};
+ use crate::tops;
+ 
+ /// The sections in the order of the page.
+-pub(crate) const ALL: [(&str, &Glyph); 8] = [
++pub(crate) const ALL: [(&str, &Glyph); 9] = [
+     ("Appearance", &PALETTE),
+     ("Home", &HOME_OUTLINE),
+     ("Playback", &VOLUME),
+     ("Lyrics", &LYRICS),
+     ("Sources", &SOURCES),
+     ("Library", &LIBRARY_OUTLINE),
++    ("Star ratings", &STAR),
+     ("Desktop", &DESKTOP),
+     ("Storage", &HARD_DRIVE),
+ ];
+diff --git a/crates/sung-app/src/settings.rs b/crates/sung-app/src/settings.rs
+index 027ed9b..ff82205 100644
+--- a/crates/sung-app/src/settings.rs
++++ b/crates/sung-app/src/settings.rs
+@@ -76,7 +76,7 @@ pub(crate) struct Group {
+ }
+ 
+ /// All there is on the page.
+-fn groups(app: &App, room: f32) -> [Group; 8] {
++fn groups(app: &App, room: f32) -> [Group; 9] {
+     [
+         appearance(app, room),
+         shelving::settings(app),
+@@ -84,6 +84,7 @@ fn groups(app: &App, room: f32) -> [Group; 8] {
+         verses::settings(app, room),
+         crate::sources::settings(app),
+         library(app),
++        crate::taste::star_settings(app),
+         crate::keeping::settings(app),
+         crate::storage::settings(app),
+     ]
+@@ -150,6 +151,7 @@ pub(crate) fn titles(app: &App) -> Vec<&'static str> {
+     let old = app.now.library.importable.is_some();
+     all.extend(old.then_some("Copy from the old Sung"));
+     all.extend(crate::taste::TITLES);
++    all.extend(crate::taste::STAR_TITLES);
+     all.extend(crate::earlier::TITLES);
+     all.extend(crate::keeping::TITLES);
+     all.extend([
+diff --git a/crates/sung-app/src/taste.rs b/crates/sung-app/src/taste.rs
+index 053d489..8f87444 100644
+--- a/crates/sung-app/src/taste.rs
++++ b/crates/sung-app/src/taste.rs
+@@ -2,14 +2,14 @@
+ 
+ use std::sync::Arc;
+ 
+-use rune::{El, HasPopup, row};
++use rune::{Color, El, HasPopup, icon, row, text};
+ use sung_assets::{CHECK, CLOSE, NOT_FOR_ME, PERSON, STAR, STAR_FULL};
+ use sung_model::{
+     ArtistRef, Collection, CollectionKind, Command, DeskChoice, Edit, Link, Setting, Track,
+     Unwanted,
+ };
+-use sung_theme::{metrics, space, type_scale};
+-use sung_ui::{Button, IconButton, Item, Look, Row, Rows, dialog, paragraph, rows, scrolls};
++use sung_theme::{Theme, metrics, motion, shape, space, state, type_scale};
++use sung_ui::{Button, IconButton, Item, Look, Row, Rows, dialog, paragraph, ring, rows, scrolls};
+ 
+ use crate::App;
+ use crate::app::{At, Overlay};
+@@ -21,14 +21,29 @@ use crate::tuning;
+ use crate::words;
+ 
+ const STARS: &str = "Give songs stars";
++const STARS_IN_BAR: &str = "Show in player bar";
++const STARS_ON_PAGE: &str = "Show on now playing page";
++const STARS_CLEAR_REPEAT: &str = "Click active star to clear";
++const STARS_SHOW_LABEL: &str = "Show numeric score";
++const STARS_COLOUR: &str = "Star colour";
+ const EXPLICIT: &str = "Mark explicit songs";
+ const UNWANTED: &str = "Not for me";
+ 
+-/// The names of the settings here, for quick actions.
+-pub(crate) const TITLES: [&str; 3] = [STARS, EXPLICIT, UNWANTED];
++/// The names of the settings here under Library, for quick actions.
++pub(crate) const TITLES: [&str; 2] = [EXPLICIT, UNWANTED];
+ 
+-/// The settings for it.
+-pub(crate) fn settings(app: &App) -> [Entry; 3] {
++/// The names of the settings in the dedicated Star ratings category, for quick actions.
++pub(crate) const STAR_TITLES: [&str; 6] = [
++    STARS,
++    STARS_IN_BAR,
++    STARS_ON_PAGE,
++    STARS_CLEAR_REPEAT,
++    STARS_SHOW_LABEL,
++    STARS_COLOUR,
++];
++
++/// The settings for it under Library.
++pub(crate) fn settings(app: &App) -> [Entry; 2] {
+     let left_out = app.now.library.unwanted.list().len();
+     let detail = match left_out {
+         0 => "Songs and artists you leave out never play by themselves".to_owned(),
+@@ -45,13 +60,6 @@ pub(crate) fn settings(app: &App) -> [Entry; 3] {
+         show
+     };
+     [
+-        toggle(
+-            app,
+-            STARS,
+-            Some("From 1 to 5, beside the heart and for smart playlists"),
+-            app.now.settings.desk.stars,
+-            |on| Setting::Desk(DeskChoice::Stars(on)),
+-        ),
+         toggle(
+             app,
+             EXPLICIT,
+@@ -63,6 +71,60 @@ pub(crate) fn settings(app: &App) -> [Entry; 3] {
+     ]
+ }
+ 
++/// The dedicated Star ratings settings category (recommended setup modeled on
++/// `brimell/spicetify-star-ratings`).
++pub(crate) fn star_settings(app: &App) -> crate::settings::Group {
++    let desk = &app.now.settings.desk;
++    let rows = vec![
++        toggle(
++            app,
++            STARS,
++            Some("Enable 1 to 5 star ratings and use them in smart playlists"),
++            desk.stars,
++            |on| Setting::Desk(DeskChoice::Stars(on)),
++        ),
++        toggle(
++            app,
++            STARS_IN_BAR,
++            Some("Show five inline stars beside the heart in wide windows"),
++            desk.stars_in_bar,
++            |on| Setting::Desk(DeskChoice::StarsInBar(on)),
++        ),
++        toggle(
++            app,
++            STARS_ON_PAGE,
++            Some("Show the five-star bar beneath the song title"),
++            desk.stars_on_page,
++            |on| Setting::Desk(DeskChoice::StarsOnPage(on)),
++        ),
++        toggle(
++            app,
++            STARS_CLEAR_REPEAT,
++            Some("Clicking the song's current star removes its rating"),
++            desk.stars_clear_repeat,
++            |on| Setting::Desk(DeskChoice::StarsClearRepeat(on)),
++        ),
++        toggle(
++            app,
++            STARS_SHOW_LABEL,
++            Some("Display \"4 / 5\" or \"Rate\" beside the stars on the now playing page"),
++            desk.stars_show_label,
++            |on| Setting::Desk(DeskChoice::StarsShowLabel(on)),
++        ),
++        crate::settings::choice(
++            app,
++            STARS_COLOUR,
++            &["Gold", "Theme"],
++            usize::from(desk.stars_theme_colour),
++            |i| Setting::Desk(DeskChoice::StarsThemeColour(i == 1)),
++        ),
++    ];
++    crate::settings::Group {
++        title: "Star ratings",
++        rows,
++    }
++}
++
+ /// The line that leaves something out, or lets it back in.
+ fn line(app: &App, what: Unwanted) -> (Item, Act) {
+     let out = app.now.library.unwanted.holds(&what);
+@@ -152,6 +214,83 @@ pub(crate) fn star_glyph(app: &App, track: &Track) -> &'static sung_assets::Glyp
+     }
+ }
+ 
++/// Five inline clickable stars (`1..=5`), modeled on `spicetify-star-ratings`:
++/// clicking an active star clears the rating to 0; clicking any other star sets it.
++pub(crate) fn star_bar(
++    app: &App,
++    t: &Theme,
++    key_prefix: &str,
++    track: &Arc<Track>,
++    glyph_size: f32,
++    target_size: f32,
++    show_label: bool,
++) -> El {
++    let desk = &app.now.settings.desk;
++    let current = app.now.library.stars.get(&track.id).copied().unwrap_or(0);
++    let active_colour = if desk.stars_theme_colour {
++        t.accent
++    } else if t.dark {
++        Color::srgb_u8(251, 191, 36)
++    } else {
++        Color::srgb_u8(217, 119, 6)
++    };
++    let clear_on_repeat = desk.stars_clear_repeat;
++    let mut stars_row = row()
++        .key(format!("{key_prefix} row"))
++        .center_y()
++        .role("group")
++        .label("Star rating");
++    for n in 1..=5_u8 {
++        let lit = current >= n;
++        let next = if clear_on_repeat && current == n { 0 } else { n };
++        let glyph = if lit { &STAR_FULL } else { &STAR };
++        let ink = if lit {
++            active_colour
++        } else {
++            t.on_surface_variant.alpha(0.7)
++        };
++        let tip = if clear_on_repeat && current == n {
++            format!("Clear rating ({})", words::stars(n))
++        } else {
++            format!("Rate {}", words::stars(n))
++        };
++        let star_track = Arc::clone(track);
++        let btn = rune::col()
++            .key(format!("{key_prefix} {n}"))
++            .size(target_size, target_size)
++            .center()
++            .radius(shape::full(target_size))
++            .role("button")
++            .label(&tip)
++            .help(tip)
++            .checked(lit)
++            .focusable(true)
++            .motion(motion::FAST_EFFECTS)
++            .hover_fill(state::hover(active_colour))
++            .press_fill(state::press(active_colour))
++            .child(icon(glyph.at(glyph_size), glyph_size).color(ink))
++            .on_press(move |app: &mut App| {
++                app.send(Command::Edit(Edit::Rate(Arc::clone(&star_track), next)));
++            });
++        stars_row = stars_row.child(ring(t, btn));
++    }
++    if show_label {
++        let label_text = if current > 0 {
++            format!("{current} / 5")
++        } else {
++            "Rate".to_owned()
++        };
++        stars_row = stars_row.child(
++            text(label_text)
++                .font(sung_ui::weighed(type_scale::tabular(type_scale::LABEL_MEDIUM)))
++                .color(if current > 0 { active_colour } else { t.on_surface_variant })
++                .ml(space::S)
++                .a11y_hidden(),
++        );
++    }
++    stars_row
++}
++
+ impl App {
+     /// Whether the music server is there and keeps stars.
+     pub(crate) fn gives_stars(&self) -> bool {
+@@ -232,7 +371,7 @@ fn line_of(app: &App, one: &Unwanted) -> El {
+     let (picture, detail) = match one {
+         Unwanted::Song(track) => (cover(app, track.art.as_ref(), size), track.artist_line()),
+         Unwanted::Artist(_) => {
+-            let glyph = rune::icon(PERSON.at(metrics::GLYPH), metrics::GLYPH);
++            let glyph = icon(PERSON.at(metrics::GLYPH), metrics::GLYPH);
+             let picture = row().size(size, size).center();
+             let picture = picture.child(glyph.color(t.on_surface_variant));
+             (picture, "Artist".to_owned())
+diff --git a/crates/sung-model/src/desk.rs b/crates/sung-model/src/desk.rs
+index cffcc01..9f7d1d1 100644
+--- a/crates/sung-model/src/desk.rs
++++ b/crates/sung-model/src/desk.rs
+@@ -27,6 +27,16 @@ pub struct Desk {
+     pub save_power: bool,
+     /// Stars from 1 to 5 can be given beside the heart, whatever a song is from.
+     pub stars: bool,
++    /// Show the five inline stars in the bottom player bar.
++    pub stars_in_bar: bool,
++    /// Show the five inline stars on the now playing page.
++    pub stars_on_page: bool,
++    /// Clicking the song's currently active star clears its rating to 0.
++    pub stars_clear_repeat: bool,
++    /// Show the numeric score ("4 / 5" or "Rate") beside the stars on the now playing page.
++    pub stars_show_label: bool,
++    /// Use the active theme accent colour for filled stars instead of gold.
++    pub stars_theme_colour: bool,
+     /// Songs their source calls explicit have a letter beside their name.
+     pub mark_explicit: bool,
+     /// The library is exported without what is chosen here.
+@@ -50,6 +60,11 @@ impl Default for Desk {
+             awake: false,
+             save_power: false,
+             stars: false,
++            stars_in_bar: true,
++            stars_on_page: true,
++            stars_clear_repeat: true,
++            stars_show_label: true,
++            stars_theme_colour: false,
+             mark_explicit: false,
+             bare_export: false,
+             proxy: None,
+@@ -147,6 +162,16 @@ pub enum DeskChoice {
+     SavePower(bool),
+     /// Whether stars can be given.
+     Stars(bool),
++    /// Whether the inline stars show in the bottom player bar.
++    StarsInBar(bool),
++    /// Whether the inline stars show on the now playing page.
++    StarsOnPage(bool),
++    /// Whether clicking the active star clears the rating.
++    StarsClearRepeat(bool),
++    /// Whether the numeric score shows beside the stars on the now playing page.
++    StarsShowLabel(bool),
++    /// Whether filled stars use the theme accent instead of gold.
++    StarsThemeColour(bool),
+     /// Whether explicit songs are marked.
+     MarkExplicit(bool),
+     /// Whether the library is exported without the settings.
+@@ -176,6 +201,11 @@ impl Desk {
+             DeskChoice::Awake(on) => self.awake = on,
+             DeskChoice::SavePower(on) => self.save_power = on,
+             DeskChoice::Stars(on) => self.stars = on,
++            DeskChoice::StarsInBar(on) => self.stars_in_bar = on,
++            DeskChoice::StarsOnPage(on) => self.stars_on_page = on,
++            DeskChoice::StarsClearRepeat(on) => self.stars_clear_repeat = on,
++            DeskChoice::StarsShowLabel(on) => self.stars_show_label = on,
++            DeskChoice::StarsThemeColour(on) => self.stars_theme_colour = on,
+             DeskChoice::MarkExplicit(on) => self.mark_explicit = on,
+             DeskChoice::BareExport(on) => self.bare_export = on,
+             DeskChoice::Proxy(address) => {
+diff --git a/crates/sung-state/tests/it/keeping.rs b/crates/sung-state/tests/it/keeping.rs
+index 89f76b4..5acf42d 100644
+--- a/crates/sung-state/tests/it/keeping.rs
++++ b/crates/sung-state/tests/it/keeping.rs
+@@ -376,6 +376,11 @@ fn all_chosen() -> Settings {
+             awake: true,
+             save_power: true,
+             stars: true,
++            stars_in_bar: false,
++            stars_on_page: false,
++            stars_clear_repeat: false,
++            stars_show_label: false,
++            stars_theme_colour: true,
+             mark_explicit: true,
+             bare_export: true,
+             proxy: Some("socks5://10.0.0.2:1080".into()),
