@@ -4,9 +4,36 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_THEME="$HOME/.themes/Tokyonight-Dark"
 DEST_THEME="$HOME/.themes/TokyoNight-Sapphire"
+VENDOR_THEME="$PROJECT_DIR/vendor/Tokyo-Night-GTK-Theme"
+
+mkdir -p "$HOME/.themes" "$HOME/.icons" "$HOME/.local/share/fonts"
+
+# Install bundled fonts if available
+if [[ -d "$PROJECT_DIR/tools/font-root/usr/share/fonts" ]]; then
+  cp -an "$PROJECT_DIR/tools/font-root/usr/share/fonts/"* "$HOME/.local/share/fonts/" 2>/dev/null || true
+  if command -v fc-cache >/dev/null 2>&1; then
+    fc-cache -f "$HOME/.local/share/fonts" >/dev/null 2>&1 || true
+  fi
+fi
+
+# Install bundled Tokyonight-Dark-Cyan icon theme if missing
+if [[ ! -d "$HOME/.icons/Tokyonight-Dark-Cyan" && -d "$VENDOR_THEME/icons/Tokyonight-Dark-Cyan" ]]; then
+  cp -a "$VENDOR_THEME/icons/Tokyonight-Dark-Cyan" "$HOME/.icons/"
+fi
+
+# Bootstrap base Tokyonight-Dark theme from bundled vendor source if missing
+if [[ ! -d "$SRC_THEME" ]]; then
+  if [[ -f "$VENDOR_THEME/themes/install.sh" ]]; then
+    echo "Base theme $SRC_THEME not found; building from vendored Tokyo-Night-GTK-Theme..."
+    PATH="$PROJECT_DIR/tools/bin:$PATH" bash "$VENDOR_THEME/themes/install.sh" -d "$HOME/.themes" -n Tokyonight -c dark
+  else
+    echo "ERROR: Base theme $SRC_THEME not found and vendored source is missing." >&2
+    exit 1
+  fi
+fi
 
 if [[ ! -d "$SRC_THEME" ]]; then
-  echo "ERROR: Base theme $SRC_THEME not found." >&2
+  echo "ERROR: Base theme $SRC_THEME was not created." >&2
   exit 1
 fi
 
@@ -66,7 +93,9 @@ if [[ -d /usr/share/themes/Mint-Y-Dark-Aqua/libadwaita-1.5 ]]; then
 fi
 
 # Update Metacity name
-sed -i 's|<name>Tokyonight</name>|<name>TokyoNight-Sapphire</name>|' "$DEST_THEME/metacity-1/metacity-theme-3.xml"
+if [[ -f "$DEST_THEME/metacity-1/metacity-theme-3.xml" ]]; then
+  sed -i 's|<name>Tokyonight</name>|<name>TokyoNight-Sapphire</name>|' "$DEST_THEME/metacity-1/metacity-theme-3.xml"
+fi
 
 # Expose in ~/.local/share/themes as well (for XDG / Flatpak consistency)
 mkdir -p "$HOME/.local/share/themes"

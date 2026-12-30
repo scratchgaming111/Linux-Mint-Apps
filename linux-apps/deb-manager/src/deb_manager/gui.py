@@ -105,11 +105,11 @@ DEP_COL_CATEGORY = 12
 
 
 def _format_display_path(path: Path) -> str:
-    """Shorten paths under /home/linux/Projects for compact table display."""
+    """Shorten paths under DEFAULT_PROJECTS_DIR for compact table display."""
     projects = Path(DEFAULT_PROJECTS_DIR)
     try:
         rel = path.resolve().relative_to(projects.resolve())
-        return f"Projects/{rel}"
+        return f"{projects.name}/{rel}"
     except (OSError, ValueError):
         return str(path)
 

@@ -1,0 +1,32 @@
+<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD Menu 1.0//EN"
+ "http://www.freedesktop.org/standards/menu-spec/1.0/menu.dtd">
+<Menu>
+  <Name>Applications</Name>
+
+  <!-- Custom Project category for /home/linux/Project apps -->
+  <Menu>
+    <Name>Project</Name>
+    <Directory>project-category.directory</Directory>
+    <Include>
+      <Or>
+        <Category>Projects</Category>
+        <Category>Project</Category>
+        <Category>X-Project</Category>
+        <Filename>battery-manager.desktop</Filename>
+        <Filename>mint-driver.desktop</Filename>
+        <Filename>pixel-watch-connect.desktop</Filename>
+        <Filename>uncensored-ai-control.desktop</Filename>
+        <Filename>win-usb-flasher.desktop</Filename>
+        <Filename>hitman3-smf.desktop</Filename>
+        <Filename>sung-discord.desktop</Filename>
+        <Filename>io.github.yappologistic.sung-next.desktop</Filename>
+      </Or>
+    </Include>
+  </Menu>
+
+  <Layout>
+    <Merge type="menus"/>
+    <Menuname>Project</Menuname>
+    <Merge type="files"/>
+  </Layout>
+</Menu>

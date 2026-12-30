@@ -26,7 +26,10 @@ build/
 *.buildinfo
 *.changes
 dist/
+deb-output/
+watch-output/
 *.deb
+*.apk
 
 # Excluded .env files (GitHub Uploader)
 *.env

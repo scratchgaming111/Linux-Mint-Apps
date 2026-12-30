@@ -1,3 +1,4 @@
 #!/usr/bin/env bash
-export LD_LIBRARY_PATH="/home/linux/Projects/system-and-themes/tokyo-night-mint/tools/root/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
-exec /home/linux/Projects/system-and-themes/tokyo-night-mint/tools/root/usr/bin/sassc "$@"
+TOOLS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export LD_LIBRARY_PATH="$TOOLS_DIR/root/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
+exec "$TOOLS_DIR/root/usr/bin/sassc" "$@"

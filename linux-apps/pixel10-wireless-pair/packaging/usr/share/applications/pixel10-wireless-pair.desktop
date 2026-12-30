@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Pixel 10 Wireless Pair
+GenericName=Pixel 10 ADB QR & Code Pairing
+Comment=Pair Google Pixel 10 only for Wireless debugging using a QR code or 6-digit pairing code
+Exec=/usr/bin/pixel10-wireless-pair
+Icon=pixel10-wireless-pair
+Terminal=false
+Categories=Projects;Development;Utility;
+Keywords=adb;pixel;pixel10;google;qr;qrcode;wireless;debugging;pair;code;mdns;
+StartupNotify=true

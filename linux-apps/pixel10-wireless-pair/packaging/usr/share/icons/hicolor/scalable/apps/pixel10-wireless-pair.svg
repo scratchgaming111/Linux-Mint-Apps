@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#3b82f6"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="26" fill="url(#bg)" stroke="#334155" stroke-width="3"/>
+  <!-- Minimalist phone silhouette -->
+  <rect x="30" y="18" width="68" height="92" rx="14" fill="#0b1220" stroke="url(#accent)" stroke-width="4"/>
+  <circle cx="64" cy="27" r="2.6" fill="#64748b"/>
+  <!-- Crisp QR grid inside phone screen -->
+  <rect x="42" y="38" width="44" height="44" rx="6" fill="#ffffff"/>
+  <!-- Top-left finder -->
+  <rect x="46" y="42" width="12" height="12" fill="#0f172a"/>
+  <rect x="48.5" y="44.5" width="7" height="7" fill="#ffffff"/>
+  <rect x="50.5" y="46.5" width="3" height="3" fill="#0f172a"/>
+  <!-- Top-right finder -->
+  <rect x="70" y="42" width="12" height="12" fill="#0f172a"/>
+  <rect x="72.5" y="44.5" width="7" height="7" fill="#ffffff"/>
+  <rect x="74.5" y="46.5" width="3" height="3" fill="#0f172a"/>
+  <!-- Bottom-left finder -->
+  <rect x="46" y="66" width="12" height="12" fill="#0f172a"/>
+  <rect x="48.5" y="68.5" width="7" height="7" fill="#ffffff"/>
+  <rect x="50.5" y="70.5" width="3" height="3" fill="#0f172a"/>
+  <!-- Data modules -->
+  <rect x="62" y="44" width="4" height="4" fill="#0f172a"/>
+  <rect x="62" y="52" width="4" height="4" fill="#0f172a"/>
+  <rect x="48" y="58" width="4" height="4" fill="#0f172a"/>
+  <rect x="56" y="58" width="4" height="4" fill="#0f172a"/>
+  <rect x="64" y="60" width="4" height="4" fill="#3b82f6"/>
+  <rect x="72" y="58" width="4" height="4" fill="#0f172a"/>
+  <rect x="78" y="62" width="4" height="4" fill="#0f172a"/>
+  <rect x="64" y="68" width="4" height="4" fill="#0f172a"/>
+  <rect x="72" y="68" width="6" height="4" fill="#0f172a"/>
+  <rect x="68" y="74" width="4" height="4" fill="#0f172a"/>
+  <rect x="76" y="74" width="6" height="4" fill="#3b82f6"/>
+  <!-- Wireless arcs + "10" badge -->
+  <path d="M52 94 A16 16 0 0 1 76 94" fill="none" stroke="#4ade80" stroke-width="3" stroke-linecap="round"/>
+  <path d="M57 99 A10 10 0 0 1 71 99" fill="none" stroke="#4ade80" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="64" cy="102" r="2.2" fill="#4ade80"/>
+</svg>

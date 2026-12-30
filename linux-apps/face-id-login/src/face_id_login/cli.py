@@ -8,11 +8,17 @@ import sys
 import time
 from pathlib import Path
 
-from .auth import get_pam_system_status, verify_user_password
-from .camera import CameraStream, frame_mean_brightness, is_frame_usable, probe_cameras
+from .auth import disable_system_pam, enable_system_pam, get_pam_system_status, verify_user_password
+from .camera import (
+    CameraStream,
+    enhance_low_light,
+    frame_mean_brightness,
+    is_frame_usable,
+    probe_cameras,
+)
 from .config import FaceProfile, UserStore
 from .engine import SFACE_MODEL_NAME, YUNET_MODEL_NAME, FaceEngine, find_models_dir
-from .matcher import evaluate_face_match
+from .matcher import enroll_pose_hint, estimate_sharpness, evaluate_face_match, is_diverse_embedding
 
 
 def run_doctor(store: UserStore | None = None) -> int:
@@ -60,9 +66,13 @@ def run_doctor(store: UserStore | None = None) -> int:
             status = "OK" if res.mean_brightness >= 2.0 else "WARN (very dark/blank frame)"
             if res.mean_brightness >= 2.0:
                 usable_count += 1
+            extra = f", lit={res.lit_frames}/{res.total_frames}" if res.total_frames else ""
+            if res.strobe_detected:
+                extra += " [IR strobe detected — auto-skip enabled]"
             print(
                 f"[{status}] {res.device.label}: "
-                f"shape={res.frame_shape}, mean_brightness={res.mean_brightness:.1f}"
+                f"shape={res.frame_shape}, mean_brightness={res.mean_brightness:.1f}, "
+                f"contrast={res.contrast_std:.1f}{extra}"
             )
         if usable_count == 0:
             print("[WARN] No bright/usable camera frame detected (check lens shutter or IR emitter).")
@@ -78,6 +88,10 @@ def run_doctor(store: UserStore | None = None) -> int:
             f"common_auth={pam.common_auth_active}, "
             f"helper={pam.helper_installed})"
         )
+    if pam.polkit_dropin_installed:
+        print("[OK] Polkit systemd drop-in: installed (camera & home access allowed)")
+    else:
+        print("[WARN] Polkit systemd drop-in: missing (GUI admin prompts may not access webcam)")
 
     # 5. User store & profiles
     cfg = store.load_config()
@@ -90,7 +104,8 @@ def run_doctor(store: UserStore | None = None) -> int:
     )
     print(
         f"[INFO] Profiles: {len(profiles)} total, {len(active_profiles)} active | "
-        f"camera={cfg.camera_device} | threshold={cfg.threshold:.2f} | "
+        f"camera={cfg.camera_device} | low_light_boost={'on' if cfg.low_light_boost else 'off'} | "
+        f"threshold={cfg.threshold:.2f} | "
         f"distance={cfg.min_distance_cm:.0f}-{cfg.max_distance_cm:.0f} cm "
         f"({'enabled' if cfg.distance_enabled else 'disabled'})"
     )
@@ -98,7 +113,13 @@ def run_doctor(store: UserStore | None = None) -> int:
         print("[WARN] No active Face ID profile enrolled yet (run `face-id-login --enroll` or use the GUI).")
 
     # 6. Keyring reminder (metadata check only — never reads keyring contents)
-    login_keyring = Path.home() / ".local" / "share" / "keyrings" / "login.keyring"
+    try:
+        from .config import resolve_user_info
+
+        user_home = resolve_user_info(store.username)[3]
+    except Exception:
+        user_home = Path.home()
+    login_keyring = user_home / ".local" / "share" / "keyrings" / "login.keyring"
     if login_keyring.exists():
         print(
             "[INFO] Encrypted login.keyring detected. Face ID login cannot supply your password to "
@@ -117,6 +138,7 @@ def run_list(store: UserStore | None = None) -> int:
 
     print(
         f"User: {store.username} | Enabled: {cfg.enabled} | Camera: {cfg.camera_device} | "
+        f"Low-light boost: {'on' if cfg.low_light_boost else 'off'} | "
         f"Threshold: {cfg.threshold:.2f} | Distance: {cfg.min_distance_cm:.0f}-{cfg.max_distance_cm:.0f} cm "
         f"({'on' if cfg.distance_enabled else 'off'})"
     )
@@ -171,13 +193,20 @@ def run_enroll(
             return 1
 
         active_cam = stream.active_device or preferred_camera
-        print(f"Enrolling on camera {active_cam}. Look directly at the camera...")
+        kind = "IR" if stream.active_is_ir else "RGB"
+        print(f"Enrolling on camera {active_cam} ({kind}). Follow the prompts:")
         embeddings: list[list[float]] = []
         distances: list[float] = []
         last_capture = 0.0
+        last_hint = ""
         deadline = time.monotonic() + timeout
 
         while len(embeddings) < target_samples and time.monotonic() < deadline:
+            hint = enroll_pose_hint(len(embeddings), target_samples)
+            if hint != last_hint:
+                print(f"  -> {hint}")
+                last_hint = hint
+
             frame = stream.read_bgr()
             if frame is None:
                 time.sleep(0.03)
@@ -192,6 +221,9 @@ def run_enroll(
                 time.sleep(0.1)
                 continue
 
+            if cfg.low_light_boost:
+                frame = enhance_low_light(frame, force_ir=stream.active_is_ir)
+
             try:
                 face = engine.detect_primary_face(
                     frame,
@@ -203,18 +235,23 @@ def run_enroll(
                 return 1
 
             now = time.monotonic()
-            if face is not None and face.score >= 0.72 and (now - last_capture) >= 0.25:
+            if face is not None and face.score >= 0.72 and (now - last_capture) >= 0.30:
+                sharpness = estimate_sharpness(frame, face.bbox)
+                if sharpness < 18.0 and (now - last_capture) < 1.2:
+                    continue
                 try:
                     emb = engine.extract_embedding(frame, face)
                 except Exception as exc:
                     print(f"\nERROR: Embedding extraction failed: {exc}", file=sys.stderr)
                     return 1
+                if not is_diverse_embedding(emb, embeddings) and (now - last_capture) < 1.2:
+                    continue
                 embeddings.append(emb)
                 distances.append(face.distance_cm)
                 last_capture = now
                 print(
                     f"  Captured {len(embeddings)}/{target_samples} "
-                    f"(det={face.score:.2f}, dist={face.distance_cm:.1f} cm)"
+                    f"(det={face.score:.2f}, dist={face.distance_cm:.1f} cm, sharp={sharpness:.0f})"
                 )
             else:
                 time.sleep(0.03)
@@ -273,8 +310,9 @@ def run_test(timeout_sec: float | None = None, store: UserStore | None = None) -
             print(f"ERROR: {info}", file=sys.stderr)
             return 1
 
+        kind = "IR" if stream.active_is_ir else "RGB"
         print(
-            f"Testing on {stream.active_device} "
+            f"Testing on {stream.active_device} ({kind}, low_light_boost={'on' if cfg.low_light_boost else 'off'}) "
             f"(timeout={timeout:.1f}s, threshold={cfg.threshold:.2f}, "
             f"required_matches={cfg.required_matches})..."
         )
@@ -284,9 +322,11 @@ def run_test(timeout_sec: float | None = None, store: UserStore | None = None) -
 
         while time.monotonic() < deadline:
             frame = stream.read_bgr()
-            if frame is None:
+            if frame is None or not is_frame_usable(frame):
                 time.sleep(0.03)
                 continue
+            if cfg.low_light_boost:
+                frame = enhance_low_light(frame, force_ir=stream.active_is_ir)
             try:
                 face = engine.detect_primary_face(
                     frame,
@@ -328,3 +368,59 @@ def run_test(timeout_sec: float | None = None, store: UserStore | None = None) -
 
         print(f"NO UNLOCK: {last_reason} (would fall back to password).")
         return 1
+
+
+def run_delete(profile_id: str, store: UserStore | None = None) -> int:
+    """Delete an enrolled Face ID profile by ID."""
+    store = store or UserStore()
+    before = store.load_profiles()
+    after = [p for p in before if p.id != profile_id]
+    if len(after) == len(before):
+        print(f"ERROR: Profile '{profile_id}' not found.", file=sys.stderr)
+        return 1
+    store.save_profiles(after)
+    print(f"Deleted Face ID profile '{profile_id}'.")
+    return 0
+
+
+def run_set_threshold(value: float, store: UserStore | None = None) -> int:
+    """Update match threshold from the terminal."""
+    from . import THRESHOLD_PRESETS
+
+    store = store or UserStore()
+    cfg = store.load_config()
+    rounded = round(float(value), 2)
+    preset = "custom"
+    for key, info in THRESHOLD_PRESETS.items():
+        if abs(rounded - info["value"]) < 0.005:
+            preset = key
+            break
+    cfg.threshold = rounded
+    cfg.threshold_preset = preset
+    saved = store.save_config(cfg)
+    print(f"Updated threshold to {saved.threshold:.2f} ({saved.threshold_preset}).")
+    return 0
+
+
+def run_set_camera(device: str, store: UserStore | None = None) -> int:
+    """Update preferred camera device ('auto' or /dev/videoN)."""
+    store = store or UserStore()
+    cfg = store.load_config()
+    cfg.camera_device = (device or "auto").strip() or "auto"
+    saved = store.save_config(cfg)
+    print(f"Updated camera device to '{saved.camera_device}'.")
+    return 0
+
+
+def run_enable_pam() -> int:
+    """Enable system Face ID PAM integration."""
+    ok, msg = enable_system_pam()
+    print(msg, file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 1
+
+
+def run_disable_pam() -> int:
+    """Disable system Face ID PAM integration."""
+    ok, msg = disable_system_pam()
+    print(msg, file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 1

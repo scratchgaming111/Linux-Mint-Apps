@@ -105,6 +105,28 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.watched_folders, [DEFAULT_PROJECTS_DIR])
         self.assertFalse(remove_watched_folder(cfg, "/nonexistent/folder"))
 
+    def test_default_project_dir_and_legacy_migration(self) -> None:
+        self.assertEqual(DEFAULT_PROJECTS_DIR, "/home/linux/Project")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "watched_folders": [
+                            "/home/linux/Projects",
+                            "/home/linux/Project",
+                            "/tmp/custom-debs",
+                        ],
+                        "inbox_dir": "/home/linux/Projects/_added_debs",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            loaded = load_config(path=cfg_path)
+            self.assertEqual(loaded.watched_folders, ["/home/linux/Project", "/tmp/custom-debs"])
+            self.assertEqual(loaded.inbox_dir, "/home/linux/Project/_added_debs")
+
 
 class ScannerAndRecommendationTests(unittest.TestCase):
     def test_scan_deduplicates_versions_and_computes_recommendations(self) -> None:
@@ -218,6 +240,41 @@ class ScannerAndRecommendationTests(unittest.TestCase):
             self.assertTrue(compare_versions("1.2.0", "gt", "1.1.0"))
             self.assertTrue(compare_versions("1.0.0", "eq", "1.0.0"))
             self.assertFalse(compare_versions("1.0.0", "gt", "2.0.0"))
+
+    def test_deb_output_mirror_prefers_canonical_dist_and_preserves_older_paths(self) -> None:
+        import os
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dist_dir = root / "linux-apps" / "sample-app" / "dist"
+            out_dir = root / "deb-output"
+            dist_dir.mkdir(parents=True)
+            out_dir.mkdir(parents=True)
+
+            canon_deb = _build_test_deb(dist_dir, "sample-app", "1.0.0")
+            mirror_deb = _build_test_deb(out_dir, "sample-app", "1.0.0")
+            # Simulate `cp -f` making the deb-output mirror newer than dist/
+            now = time.time()
+            os.utime(canon_deb, (now - 60, now - 60))
+            os.utime(mirror_deb, (now, now))
+
+            # Also verify a strictly newer version in deb-output still wins
+            old_newer = _build_test_deb(dist_dir, "upgraded-app", "1.0.0")
+            new_output = _build_test_deb(out_dir, "upgraded-app", "1.2.0")
+
+            cfg = AppConfig(watched_folders=[str(root)], show_older_versions=False)
+            with mock.patch("deb_manager.scanner.query_installed_packages", return_value={}):
+                res = scan_deb_packages(cfg)
+
+            by_name = {p.package: p for p in res.packages}
+            self.assertEqual(by_name["sample-app"].path, canon_deb)
+            self.assertEqual(by_name["sample-app"].older_paths, [])
+            self.assertEqual(by_name["sample-app"].duplicate_paths, [mirror_deb])
+
+            self.assertEqual(by_name["upgraded-app"].path, new_output)
+            self.assertEqual(by_name["upgraded-app"].older_paths, [old_newer])
+            self.assertEqual(by_name["upgraded-app"].duplicate_paths, [])
 
 
 class InstallerAndDropTests(unittest.TestCase):

@@ -97,6 +97,69 @@ def normalize_vector(vec: Sequence[float]) -> list[float]:
     return [float(x) / norm for x in vec]
 
 
+def estimate_pose_yaw(
+    right_eye: tuple[float, float],
+    left_eye: tuple[float, float],
+    nose: tuple[float, float],
+) -> float:
+    """Estimate normalized horizontal head yaw in [-1.0, 1.0] from eye/nose landmarks.
+
+    Values near 0.0 indicate looking straight ahead; negative/positive values
+    indicate turning left or right.
+    """
+    eye_mid_x = (float(right_eye[0]) + float(left_eye[0])) / 2.0
+    half_eye_span = max(abs(float(left_eye[0]) - float(right_eye[0])) / 2.0, 1e-6)
+    raw = (float(nose[0]) - eye_mid_x) / half_eye_span
+    return round(max(min(raw, 1.0), -1.0), 3)
+
+
+def estimate_sharpness(frame_bgr: object, bbox: tuple[int, int, int, int]) -> float:
+    """Compute Laplacian variance sharpness inside a detected face bounding box."""
+    if frame_bgr is None:
+        return 0.0
+    import cv2
+
+    h, w = frame_bgr.shape[:2]  # type: ignore[attr-defined]
+    x, y, bw, bh = bbox
+    x1 = max(0, int(x))
+    y1 = max(0, int(y))
+    x2 = min(int(w), int(x + bw))
+    y2 = min(int(h), int(y + bh))
+    if x2 - x1 < 8 or y2 - y1 < 8:
+        return 0.0
+    crop = frame_bgr[y1:y2, x1:x2]  # type: ignore[index]
+    gray = crop if len(crop.shape) == 2 else cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    return round(float(cv2.Laplacian(gray, cv2.CV_64F).var()), 1)
+
+
+def is_diverse_embedding(
+    candidate: Sequence[float],
+    existing: Sequence[Sequence[float]],
+    max_similarity: float = 0.985,
+) -> bool:
+    """Return True if candidate embedding differs enough from already-captured samples."""
+    if not existing:
+        return True
+    for stored in existing:
+        if cosine_similarity(candidate, stored) > float(max_similarity):
+            return False
+    return True
+
+
+def enroll_pose_hint(sample_index: int, total_samples: int) -> str:
+    """Return a short pose prompt for guided multi-angle Face ID enrollment."""
+    if total_samples <= 1:
+        return "Look straight at the camera"
+    ratio = sample_index / max(total_samples - 1, 1)
+    if ratio < 0.25:
+        return "Look straight at the camera"
+    if ratio < 0.50:
+        return "Turn your head slightly LEFT"
+    if ratio < 0.75:
+        return "Turn your head slightly RIGHT"
+    return "Look straight & tilt slightly up/down"
+
+
 def evaluate_face_match(
     candidate_embedding: Sequence[float],
     distance_cm: float,

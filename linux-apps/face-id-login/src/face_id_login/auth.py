@@ -13,6 +13,9 @@ PAM_CONFIG_PATH = Path("/usr/share/pam-configs/face-id-login")
 PAM_APP_SERVICE_PATH = Path("/etc/pam.d/face-id-login-app")
 PAM_COMMON_AUTH_PATH = Path("/etc/pam.d/common-auth")
 PAM_HELPER_PATH = Path("/usr/lib/face-id-login/pam-face-auth")
+POLKIT_DROPIN_PATH = Path(
+    "/usr/lib/systemd/system/polkit-agent-helper@.service.d/50-face-id-login.conf"
+)
 
 # Services where Face ID MUST NEVER run (including our own app's password gate)
 BLOCKED_PAM_SERVICES = frozenset(
@@ -54,6 +57,7 @@ class PamSystemStatus:
     common_auth_active: bool
     app_password_service_installed: bool
     helper_installed: bool
+    polkit_dropin_installed: bool = False
 
     @property
     def fully_active(self) -> bool:
@@ -127,24 +131,43 @@ def get_pam_system_status() -> PamSystemStatus:
         common_auth_active=common_active,
         app_password_service_installed=PAM_APP_SERVICE_PATH.exists(),
         helper_installed=PAM_HELPER_PATH.exists() and os.access(PAM_HELPER_PATH, os.X_OK),
+        polkit_dropin_installed=POLKIT_DROPIN_PATH.exists(),
     )
 
 
-def enable_system_pam() -> tuple[bool, str]:
-    """Run pam-auth-update via pkexec to ensure Face ID PAM profile is active."""
-    if not PAM_CONFIG_PATH.exists():
-        return False, "System PAM profile not found. Install the .deb package first."
+def _run_pam_auth_update(args: list[str]) -> tuple[bool, str]:
+    cmd = ["pam-auth-update", *args]
+    if os.geteuid() != 0:
+        cmd = ["pkexec", *cmd]
     try:
         proc = subprocess.run(
-            ["pkexec", "pam-auth-update", "--package", "--enable", "face-id-login"],
+            cmd,
             capture_output=True,
             text=True,
             timeout=60,
             check=False,
         )
         if proc.returncode == 0:
-            return True, "System Face ID PAM authentication enabled."
+            return True, ""
         err = (proc.stderr or proc.stdout or "").strip()
         return False, err or f"pam-auth-update exited with {proc.returncode}"
     except Exception as exc:
         return False, str(exc)
+
+
+def enable_system_pam() -> tuple[bool, str]:
+    """Run pam-auth-update (via pkexec if non-root) to ensure Face ID PAM profile is active."""
+    if not PAM_CONFIG_PATH.exists():
+        return False, "System PAM profile not found. Install the .deb package first."
+    ok, err = _run_pam_auth_update(["--package", "--enable", "face-id-login"])
+    if ok:
+        return True, "System Face ID PAM authentication enabled."
+    return False, err
+
+
+def disable_system_pam() -> tuple[bool, str]:
+    """Disable the Face ID PAM profile in /etc/pam.d/common-auth."""
+    ok, err = _run_pam_auth_update(["--package", "--remove", "face-id-login"])
+    if ok:
+        return True, "System Face ID PAM authentication disabled."
+    return False, err

@@ -9,8 +9,10 @@ from typing import Dict, List
 
 APP_NAME = "Deb Manager"
 APP_ID = "org.local.deb_manager"
-DEFAULT_PROJECTS_DIR = "/home/linux/Projects"
-DEFAULT_INBOX_DIR = "/home/linux/Projects/_added_debs"
+DEFAULT_PROJECTS_DIR = "/home/linux/Project"
+DEFAULT_INBOX_DIR = "/home/linux/Project/_added_debs"
+LEGACY_PROJECTS_DIR = "/home/linux/Projects"
+LEGACY_INBOX_DIR = "/home/linux/Projects/_added_debs"
 
 CONFIG_DIR = Path.home() / ".config" / "deb-manager"
 CONFIG_FILE = CONFIG_DIR / "config.json"
@@ -53,7 +55,7 @@ class AppConfig:
     elevation_mode: str = "password_prompt"
 
     def normalized_folders(self) -> List[Path]:
-        """Return deduplicated watched folder Paths, always falling back to Projects."""
+        """Return deduplicated watched folder Paths, always falling back to Project."""
         seen = set()
         result: List[Path] = []
         for raw in self.watched_folders or [DEFAULT_PROJECTS_DIR]:
@@ -95,6 +97,20 @@ def load_config(path: Path = CONFIG_FILE) -> AppConfig:
         if not folders:
             folders = [DEFAULT_PROJECTS_DIR]
 
+    # Migrate stale legacy default (/home/linux/Projects) when it does not exist
+    # and the canonical /home/linux/Project directory does.
+    legacy_dir = Path(LEGACY_PROJECTS_DIR)
+    default_dir = Path(DEFAULT_PROJECTS_DIR)
+    if not legacy_dir.exists() and default_dir.is_dir():
+        migrated_folders: List[str] = []
+        seen_folders = set()
+        for f in folders:
+            candidate = DEFAULT_PROJECTS_DIR if f.rstrip("/") == LEGACY_PROJECTS_DIR else f
+            if candidate not in seen_folders:
+                seen_folders.add(candidate)
+                migrated_folders.append(candidate)
+        folders = migrated_folders or [DEFAULT_PROJECTS_DIR]
+
     files = raw.get("tracked_files")
     if not isinstance(files, list):
         files = []
@@ -118,6 +134,12 @@ def load_config(path: Path = CONFIG_FILE) -> AppConfig:
                 )
 
     inbox = str(raw.get("inbox_dir") or DEFAULT_INBOX_DIR).strip() or DEFAULT_INBOX_DIR
+    if (
+        inbox.rstrip("/") == LEGACY_INBOX_DIR
+        and not legacy_dir.exists()
+        and default_dir.is_dir()
+    ):
+        inbox = DEFAULT_INBOX_DIR
     elev_mode = str(raw.get("elevation_mode") or "password_prompt").strip()
     if elev_mode not in ("password_prompt", "pkexec"):
         elev_mode = "password_prompt"

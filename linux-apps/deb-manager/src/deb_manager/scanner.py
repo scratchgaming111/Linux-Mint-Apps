@@ -81,6 +81,7 @@ class DebPackageInfo:
     recommended: bool = True
     recommendation_reason: str = "Not yet installed"
     older_paths: List[Path] = field(default_factory=list)
+    duplicate_paths: List[Path] = field(default_factory=list)
     is_older_variant: bool = False
 
     def status_label(self) -> str:
@@ -316,6 +317,11 @@ def get_deb_full_details(deb_path: Path) -> str:
     return "\n\n".join(sections)
 
 
+def _is_central_output_copy(deb_path: Path) -> bool:
+    """Return True if a .deb resides in a centralized `deb-output` mirror directory."""
+    return "deb-output" in deb_path.parts
+
+
 def _is_staging_dir(dir_path: Path) -> bool:
     """Skip temporary Debian build staging trees (e.g. build/pkg or DEBIAN)."""
     parts = dir_path.parts
@@ -474,17 +480,32 @@ def scan_deb_packages(cfg: AppConfig) -> ScanResult:
     incompatible = 0
 
     for _pkg_key, variants in by_pkg.items():
-        # Pick highest version (tie-break by newest mtime)
+        # Pick highest version; on equal version prefer canonical project paths
+        # (outside `deb-output/`) over mirrored copies, then newest mtime.
         best = variants[0]
         for candidate in variants[1:]:
-            if compare_versions(candidate.version, "gt", best.version) or (
-                compare_versions(candidate.version, "eq", best.version)
-                and candidate.mtime > best.mtime
-            ):
+            if compare_versions(candidate.version, "gt", best.version):
                 best = candidate
+            elif compare_versions(candidate.version, "eq", best.version):
+                cand_is_output = _is_central_output_copy(candidate.path)
+                best_is_output = _is_central_output_copy(best.path)
+                if best_is_output and not cand_is_output:
+                    best = candidate
+                elif cand_is_output == best_is_output and candidate.mtime > best.mtime:
+                    best = candidate
 
-        older_variants = [v for v in variants if v is not best]
+        older_variants = [
+            v
+            for v in variants
+            if v is not best and compare_versions(v.version, "lt", best.version)
+        ]
+        duplicate_variants = [
+            v
+            for v in variants
+            if v is not best and not compare_versions(v.version, "lt", best.version)
+        ]
         best.older_paths = [v.path for v in older_variants]
+        best.duplicate_paths = [v.path for v in duplicate_variants]
         _apply_installed_relation(best, installed, host_arch, supported_arches)
         final_packages.append(best)
 

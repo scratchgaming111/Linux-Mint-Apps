@@ -6,6 +6,6 @@ Comment=Install Intel graphics, firmware, and gaming drivers (audio drivers igno
 Exec=mint-driver
 Icon=mint-driver
 Terminal=false
-Categories=Settings;HardwareSettings;
+Categories=Projects;Settings;HardwareSettings;
 Keywords=driver;intel;lunar lake;gpu;vulkan;mesa;vaapi;gaming;firmware;
 StartupNotify=true

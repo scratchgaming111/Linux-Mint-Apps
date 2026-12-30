@@ -2,12 +2,12 @@
 
 Native GTK 3 desktop application and CLI manager for upgrading **all system software** (APT, Flatpak, Snap, Firmware) as well as discovering, dragging & dropping, downloading, installing, and updating local `.deb` applications and project dependencies.
 
-## Features (v1.5.0)
+## Features (v1.6.0)
 
 - **Full System Software Upgrades (APT, Flatpak, Snap, Firmware)**:
   - Runs proper system-wide APT upgrades (`apt-get upgrade --with-new-pkgs` or optional `apt-get dist-upgrade`), plus user & system Flatpak updates, Snap updates (`snap refresh`), and device firmware updates (`fwupdmgr`), alongside local `.deb` packages and project dependencies.
   - Supports **System & All-in-One Upgrade** from the header bar or Update Manager tab (with optional pre-upgrade `apt-get update` + URL refresh and `apt-get autoremove`).
-- **Default `/home/linux/Projects` Scanner**: Recursively walks `/home/linux/Projects` (plus custom folders) to find `.deb` packages, skips build/dependency trees (`build/pkg`, `DEBIAN`, `node_modules`, `target`, `.venv`, `venv`, `__pycache__`), deduplicates older builds, and compares versions using `apt_pkg.version_compare` (with `dpkg --compare-versions` fallback).
+- **Default `/home/linux/Project` Scanner**: Recursively walks `/home/linux/Project` (plus custom folders) to find `.deb` packages across `linux-apps/`, `game-mods/`, `system-and-themes/`, and `deb-output/`. Auto-migrates legacy `/home/linux/Projects` configs when that path does not exist, skips build/dependency trees (`build/pkg`, `DEBIAN`, `node_modules`, `target`, `.venv`, `venv`, `__pycache__`), prefers canonical project `dist/` builds over identical-version `deb-output/` mirrors so `Clean Up Older Builds` never trashes current packages, deduplicates strictly older builds, and compares versions using `apt_pkg.version_compare` (with `dpkg --compare-versions` fallback).
 - **Architecture & Multi-Arch Awareness**: Queries `dpkg --print-architecture` and `dpkg --print-foreign-architectures` to flag incompatible `.deb` packages (`Incompatible Arch (<arch>)`) and track installed multi-arch packages accurately without overwriting host-arch state.
 - **Smart Recommendations & Safety Guardrails**:
   - Highlights **Updates Available**, **Not Installed**, **Installed (Current)**, **Older than Installed**, and **Incompatible Arch**.
@@ -23,7 +23,7 @@ Native GTK 3 desktop application and CLI manager for upgrading **all system soft
 
 ```bash
 ./build-deb.sh
-sudo apt install ./dist/deb-manager_1.5.0_all.deb
+sudo apt install ./dist/deb-manager_1.6.0_all.deb
 ```
 
 ## CLI Usage

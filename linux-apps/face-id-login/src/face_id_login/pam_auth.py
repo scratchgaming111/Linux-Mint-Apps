@@ -8,7 +8,7 @@ import syslog
 import time
 
 from .auth import is_pam_service_allowed
-from .camera import CameraStream
+from .camera import CameraStream, enhance_low_light, is_frame_usable
 from .config import UserStore
 from .engine import FaceEngine
 from .matcher import evaluate_face_match
@@ -87,9 +87,12 @@ def authenticate_pam_env(env: dict[str, str] | None = None) -> int:
     try:
         while time.monotonic() < deadline:
             frame = stream.read_bgr()
-            if frame is None:
+            if frame is None or not is_frame_usable(frame):
                 time.sleep(0.03)
                 continue
+
+            if config.low_light_boost:
+                frame = enhance_low_light(frame, force_ir=stream.active_is_ir)
 
             try:
                 face = engine.detect_primary_face(
@@ -125,8 +128,8 @@ def authenticate_pam_env(env: dict[str, str] | None = None) -> int:
                     _log(
                         syslog.LOG_INFO,
                         f"Matched {pam_user} on {pam_service} "
-                        f"(profile={decision.profile_name}, score={decision.similarity:.3f}, "
-                        f"dist={decision.distance_cm:.1f}cm)",
+                        f"(cam={stream.active_device}, profile={decision.profile_name}, "
+                        f"score={decision.similarity:.3f}, dist={decision.distance_cm:.1f}cm)",
                     )
                     return 0
             else:

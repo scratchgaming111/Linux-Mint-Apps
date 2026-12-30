@@ -13,15 +13,25 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from face_id_login.auth import is_pam_service_allowed
-from face_id_login.camera import frame_mean_brightness, is_frame_usable, list_cameras
-from face_id_login.cli import run_list
+from face_id_login.camera import (
+    CameraStream,
+    enhance_low_light,
+    frame_mean_brightness,
+    is_frame_usable,
+    list_cameras,
+)
+from face_id_login.cli import run_delete, run_list, run_set_camera, run_set_threshold
 from face_id_login.config import AppConfig, FaceProfile, UserStore
 from face_id_login.engine import FaceEngine, YUNET_MODEL_NAME
 from face_id_login.matcher import (
     calibrate_focal_scale,
     cosine_similarity,
+    enroll_pose_hint,
     estimate_distance_cm,
+    estimate_pose_yaw,
+    estimate_sharpness,
     evaluate_face_match,
+    is_diverse_embedding,
     normalize_vector,
 )
 from face_id_login.pam_auth import authenticate_pam_env
@@ -168,6 +178,81 @@ class ConfigAndAuthTests(unittest.TestCase):
         self.assertFalse(is_frame_usable(None))
         self.assertAlmostEqual(frame_mean_brightness(bright), 120.0, places=1)
         self.assertTrue(is_frame_usable(bright))
+
+    def test_ir_strobe_skip_and_low_light_enhance(self) -> None:
+        import numpy as np
+
+        dark = np.zeros((32, 32, 3), dtype=np.uint8)
+        lit = np.full((32, 32, 3), 40, dtype=np.uint8)
+        lit[:, 16:, :] = 80
+
+        class _FakeCap:
+            def __init__(self, frames):
+                self._frames = list(frames)
+                self._idx = 0
+
+            def read(self):
+                frame = self._frames[self._idx % len(self._frames)]
+                self._idx += 1
+                return True, frame
+
+        stream = CameraStream(preferred_device="/dev/video2")
+        stream.cap = _FakeCap([dark, lit])
+        stream.active_is_ir = True
+        got = stream.read_bgr()
+        self.assertIsNotNone(got)
+        self.assertTrue(is_frame_usable(got))
+
+        # Bright RGB frame left untouched; dim/IR frame enhanced cleanly
+        bright = np.full((32, 32, 3), 140, dtype=np.uint8)
+        self.assertIs(enhance_low_light(bright, force_ir=False), bright)
+        enhanced = enhance_low_light(lit, force_ir=True)
+        self.assertEqual(enhanced.shape, (32, 32, 3))
+
+    def test_pose_sharpness_diversity_and_cli_helpers(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        import numpy as np
+
+        # Pose yaw centered vs turned
+        self.assertAlmostEqual(estimate_pose_yaw((100, 100), (200, 100), (150, 130)), 0.0, places=3)
+        self.assertGreater(estimate_pose_yaw((100, 100), (200, 100), (175, 130)), 0.4)
+        self.assertLess(estimate_pose_yaw((100, 100), (200, 100), (125, 130)), -0.4)
+
+        # Sharpness differentiates flat vs high-contrast texture
+        flat = np.full((80, 80, 3), 100, dtype=np.uint8)
+        checker = flat.copy()
+        checker[::4, ::4] = 250
+        self.assertLess(estimate_sharpness(flat, (10, 10, 50, 50)), 1.0)
+        self.assertGreater(estimate_sharpness(checker, (10, 10, 50, 50)), 100.0)
+
+        # Diversity helper
+        v1 = normalize_vector([1.0, 0.0, 0.0])
+        v2 = normalize_vector([0.999, 0.01, 0.0])
+        v3 = normalize_vector([0.8, 0.6, 0.0])
+        self.assertFalse(is_diverse_embedding(v2, [v1]))
+        self.assertTrue(is_diverse_embedding(v3, [v1]))
+        self.assertTrue(enroll_pose_hint(0, 6))
+        self.assertNotEqual(enroll_pose_hint(0, 6), enroll_pose_hint(2, 6))
+
+        # CLI settings/delete helpers + backwards-compat config without low_light_boost
+        with tempfile.TemporaryDirectory() as tmp:
+            store = UserStore(base_dir=Path(tmp) / "store")
+            store.data_dir.mkdir(parents=True)
+            store.config_path.write_text('{"threshold": 0.41}', encoding="utf-8")
+            self.assertTrue(store.load_config().low_light_boost)
+            p = FaceProfile.create("Desk", [[0.1, 0.2]])
+            store.add_profile(p)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(run_set_threshold(0.45, store=store), 0)
+                self.assertEqual(run_set_camera("/dev/video2", store=store), 0)
+                self.assertEqual(run_delete(p.id, store=store), 0)
+            cfg = store.load_config()
+            self.assertAlmostEqual(cfg.threshold, 0.45, places=2)
+            self.assertEqual(cfg.threshold_preset, "strict")
+            self.assertEqual(cfg.camera_device, "/dev/video2")
+            self.assertEqual(len(store.load_profiles()), 0)
 
     def test_engine_yunet_2023mar_regression(self) -> None:
         import numpy as np

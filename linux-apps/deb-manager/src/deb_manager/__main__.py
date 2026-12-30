@@ -276,6 +276,7 @@ def _cmd_scan(
                     "recommendation_reason": pkg.recommendation_reason,
                     "path": str(pkg.path),
                     "older_paths": [str(op) for op in pkg.older_paths],
+                    "duplicate_paths": [str(dp) for dp in pkg.duplicate_paths],
                     "is_older_variant": pkg.is_older_variant,
                     "summary": pkg.summary,
                 }

@@ -64,11 +64,16 @@ def _is_safe_path(path: Path, expected_uid: int) -> bool:
     return True
 
 
-def ensure_secure_dir(path: Path) -> Path:
+def ensure_secure_dir(path: Path, uid: int | None = None, gid: int | None = None) -> Path:
     """Create directory with 0700 permissions if missing, ensuring it is not a symlink."""
     if path.is_symlink():
         raise PermissionError(f"Refusing symlink data directory: {path}")
     path.mkdir(parents=True, exist_ok=True)
+    if os.geteuid() == 0 and uid is not None and uid != 0:
+        try:
+            os.chown(path, uid, gid if gid is not None else -1)
+        except OSError:
+            pass
     try:
         os.chmod(path, 0o700)
     except OSError:
@@ -76,17 +81,32 @@ def ensure_secure_dir(path: Path) -> Path:
     return path
 
 
-def _atomic_write_json(path: Path, payload: Any) -> None:
-    """Write JSON atomically with 0600 permissions."""
-    ensure_secure_dir(path.parent)
+def _atomic_write_json(
+    path: Path,
+    payload: Any,
+    uid: int | None = None,
+    gid: int | None = None,
+) -> None:
+    """Write JSON atomically with 0600 permissions (and target user ownership when run as root)."""
+    ensure_secure_dir(path.parent, uid=uid, gid=gid)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     try:
         os.chmod(tmp_name, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, indent=2)
             handle.write("\n")
+        if os.geteuid() == 0 and uid is not None and uid != 0:
+            try:
+                os.chown(tmp_name, uid, gid if gid is not None else -1)
+            except OSError:
+                pass
         os.replace(tmp_name, path)
         os.chmod(path, 0o600)
+        if os.geteuid() == 0 and uid is not None and uid != 0:
+            try:
+                os.chown(path, uid, gid if gid is not None else -1)
+            except OSError:
+                pass
     except Exception:
         try:
             os.unlink(tmp_name)
@@ -108,6 +128,7 @@ class AppConfig:
     camera_hfov_deg: float = DEFAULT_HFOV_DEG
     focal_scale: float = 1.0
     camera_device: str = "auto"
+    low_light_boost: bool = True
     auth_timeout_sec: float = 4.0
     required_matches: int = 2
     services: dict[str, bool] = field(default_factory=lambda: dict(DEFAULT_SERVICES))
@@ -141,6 +162,7 @@ class AppConfig:
             camera_hfov_deg=hfov,
             focal_scale=f_scale,
             camera_device=str(self.camera_device or "auto"),
+            low_light_boost=bool(self.low_light_boost),
             auth_timeout_sec=timeout,
             required_matches=req_matches,
             services=merged_services,
@@ -222,9 +244,10 @@ class UserStore:
         if base_dir is not None:
             self.username = username or getpass.getuser()
             self.uid = os.getuid()
+            self.gid = os.getgid()
             self.data_dir = Path(base_dir)
         else:
-            self.username, self.uid, _, _ = resolve_user_info(username)
+            self.username, self.uid, self.gid, _ = resolve_user_info(username)
             self.data_dir = get_user_data_dir(self.username)
         self.config_path = self.data_dir / "config.json"
         self.profiles_path = self.data_dir / "profiles.json"
@@ -249,7 +272,7 @@ class UserStore:
 
     def save_config(self, config: AppConfig) -> AppConfig:
         clean = config.sanitized()
-        _atomic_write_json(self.config_path, clean.to_dict())
+        _atomic_write_json(self.config_path, clean.to_dict(), uid=self.uid, gid=self.gid)
         return clean
 
     def load_profiles(self) -> list[FaceProfile]:
@@ -264,7 +287,7 @@ class UserStore:
 
     def save_profiles(self, profiles: list[FaceProfile]) -> None:
         payload = {"version": 1, "profiles": [p.to_dict() for p in profiles]}
-        _atomic_write_json(self.profiles_path, payload)
+        _atomic_write_json(self.profiles_path, payload, uid=self.uid, gid=self.gid)
 
     def add_profile(self, profile: FaceProfile) -> list[FaceProfile]:
         profiles = self.load_profiles()

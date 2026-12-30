@@ -43,9 +43,16 @@ from . import (
     __version__,
 )
 from .auth import enable_system_pam, get_pam_system_status, verify_user_password
-from .camera import CameraStream, list_cameras
-from .config import AppConfig, FaceProfile, UserStore
-from .matcher import MatchDecision, calibrate_focal_scale, evaluate_face_match
+from .camera import CameraStream, enhance_low_light, is_frame_usable, list_cameras, probe_cameras
+from .config import AppConfig, FaceProfile, UserStore, resolve_user_info
+from .matcher import (
+    MatchDecision,
+    calibrate_focal_scale,
+    enroll_pose_hint,
+    estimate_sharpness,
+    evaluate_face_match,
+    is_diverse_embedding,
+)
 
 DARK_STYLESHEET = """
 QMainWindow, QWidget {
@@ -618,11 +625,18 @@ class CreateAndTestWidget(QWidget):
         frame = self.stream.read_bgr()
         if frame is None:
             return
+        if not is_frame_usable(frame):
+            self.live_status_label.setText(
+                "<span style='color:#fbbf24;'>Waiting for a lit camera frame (check lighting / shutter)...</span>"
+            )
+            return
         engine, _ = self.get_engine()
         if engine is None:
             return
 
         cfg = self.store.load_config()
+        if cfg.low_light_boost:
+            frame = enhance_low_light(frame, force_ir=self.stream.active_is_ir)
         try:
             face = engine.detect_primary_face(
                 frame,
@@ -648,22 +662,27 @@ class CreateAndTestWidget(QWidget):
             )
             if self._mode == "scanning":
                 now = time.monotonic()
-                overlay_text = f"Capturing {len(self._captured_embeddings)}/{self.REQUIRED_SAMPLES}..."
-                if face.score >= 0.72 and (now - self._last_capture_time) >= 0.25:
-                    try:
-                        emb = engine.extract_embedding(frame, face)
-                    except Exception as exc:
-                        self.live_status_label.setText(
-                            f"<span style='color:#fb7185;'>Embedding error: {exc}</span>"
-                        )
-                        return
-                    self._captured_embeddings.append(emb)
-                    self._captured_distances.append(face.distance_cm)
-                    self._last_capture_time = now
-                    self.progress.setValue(len(self._captured_embeddings))
-                    if len(self._captured_embeddings) >= self.REQUIRED_SAMPLES:
-                        self._finish_scan()
-                        return
+                hint = enroll_pose_hint(len(self._captured_embeddings), self.REQUIRED_SAMPLES)
+                overlay_text = f"{len(self._captured_embeddings)}/{self.REQUIRED_SAMPLES}: {hint}"
+                self.live_status_label.setText(f"<b>{hint}</b>")
+                if face.score >= 0.72 and (now - self._last_capture_time) >= 0.30:
+                    sharpness = estimate_sharpness(frame, face.bbox)
+                    if sharpness >= 18.0 or (now - self._last_capture_time) >= 1.2:
+                        try:
+                            emb = engine.extract_embedding(frame, face)
+                        except Exception as exc:
+                            self.live_status_label.setText(
+                                f"<span style='color:#fb7185;'>Embedding error: {exc}</span>"
+                            )
+                            return
+                        if is_diverse_embedding(emb, self._captured_embeddings) or (now - self._last_capture_time) >= 1.2:
+                            self._captured_embeddings.append(emb)
+                            self._captured_distances.append(face.distance_cm)
+                            self._last_capture_time = now
+                            self.progress.setValue(len(self._captured_embeddings))
+                            if len(self._captured_embeddings) >= self.REQUIRED_SAMPLES:
+                                self._finish_scan()
+                                return
             elif self._mode == "testing":
                 try:
                     emb = engine.extract_embedding(frame, face)
@@ -824,6 +843,7 @@ class ProfilesManageWidget(QWidget):
         meta_lbl = QLabel(
             f"Created: {prof.created_at or 'Unknown'}  |  "
             f"Samples: {prof.sample_count}  |  "
+            f"Camera: {prof.camera_device}  |  "
             f"Avg Setup Distance: {prof.avg_distance_cm:.0f} cm"
         )
         meta_lbl.setObjectName("Muted")
@@ -1000,8 +1020,15 @@ class TestFaceWidget(QWidget):
             return
 
         cfg = self.store.load_config()
+        if not is_frame_usable(frame):
+            self.reason_label.setText("Waiting for a lit camera frame...")
+            return
+        if cfg.low_light_boost:
+            frame = enhance_low_light(frame, force_ir=self.stream.active_is_ir)
         profiles = [p for p in self.store.load_profiles() if p.enabled]
+        cam_kind = "IR" if self.stream.active_is_ir else "RGB"
         self.dist_rule_label.setText(
+            f"Camera: {self.stream.active_device} ({cam_kind}) | "
             f"Allowed Distance: {cfg.min_distance_cm:.0f}–{cfg.max_distance_cm:.0f} cm "
             f"({'Enabled' if cfg.distance_enabled else 'Disabled'})"
         )
@@ -1233,7 +1260,18 @@ class SettingsWidget(QWidget):
         cam_row.addWidget(QLabel("Camera Device:"))
         self.cam_combo = QComboBox()
         cam_row.addWidget(self.cam_combo, 1)
+        self.probe_btn = QPushButton("Probe Cameras")
+        self.probe_btn.clicked.connect(self._probe_cameras)
+        cam_row.addWidget(self.probe_btn)
         pl.addLayout(cam_row)
+
+        self.low_light_chk = QCheckBox("Enable low-light & IR contrast boost (CLAHE)")
+        pl.addWidget(self.low_light_chk)
+
+        self.cam_probe_label = QLabel("")
+        self.cam_probe_label.setObjectName("Muted")
+        self.cam_probe_label.setWordWrap(True)
+        pl.addWidget(self.cam_probe_label)
 
         timing_row = QHBoxLayout()
         timing_row.addWidget(QLabel("Login Scan Timeout:"))
@@ -1306,12 +1344,14 @@ class SettingsWidget(QWidget):
         self.cal_status.setText(f"Current lens calibration scale: {cfg.focal_scale:.4f}")
 
         self.cam_combo.clear()
-        self.cam_combo.addItem("Auto-detect working camera", "auto")
+        self.cam_combo.addItem("Auto-detect (RGB preferred, IR fallback)", "auto")
         for cam in list_cameras():
             self.cam_combo.addItem(cam.label, cam.path)
         idx = self.cam_combo.findData(cfg.camera_device)
         if idx >= 0:
             self.cam_combo.setCurrentIndex(idx)
+        self.low_light_chk.setChecked(cfg.low_light_boost)
+        self.cam_probe_label.setText("")
 
         self.timeout_spin.setValue(cfg.auth_timeout_sec)
         self.frames_spin.setValue(cfg.required_matches)
@@ -1371,11 +1411,30 @@ class SettingsWidget(QWidget):
         self._sync_preset_radio(val)
         self._loading = False
 
+    def _probe_cameras(self) -> None:
+        results = probe_cameras()
+        if not results:
+            self.cam_probe_label.setText("No V4L2 cameras detected.")
+            return
+        lines = []
+        for r in results:
+            if not r.opened:
+                lines.append(f"{r.device.path}: failed ({r.error})")
+            else:
+                strobe = " [IR strobe auto-skip]" if r.strobe_detected else ""
+                lines.append(
+                    f"{r.device.path} ({'IR' if r.device.is_ir else 'RGB'}): "
+                    f"brightness={r.mean_brightness:.1f}, contrast={r.contrast_std:.1f}, "
+                    f"lit={r.lit_frames}/{r.total_frames}{strobe}"
+                )
+        self.cam_probe_label.setText("\n".join(lines))
+
     def _calibrate_distance(self) -> None:
         engine, err = self.get_engine()
         if engine is None:
             QMessageBox.warning(self, "Calibration", f"Face engine unavailable: {err}")
             return
+        cfg = self.store.load_config()
         dev = self.cam_combo.currentData() or "auto"
         with CameraStream(preferred_device=dev) as stream:
             ok, info = stream.open()
@@ -1386,10 +1445,12 @@ class SettingsWidget(QWidget):
             frame_w = 640
             for _ in range(25):
                 frame = stream.read_bgr()
-                if frame is None:
+                if frame is None or not is_frame_usable(frame):
                     continue
+                if self.low_light_chk.isChecked():
+                    frame = enhance_low_light(frame, force_ir=stream.active_is_ir)
                 frame_w = frame.shape[1]
-                face = engine.detect_primary_face(frame)
+                face = engine.detect_primary_face(frame, hfov_deg=cfg.camera_hfov_deg)
                 if face is not None:
                     break
             if face is None:
@@ -1402,6 +1463,7 @@ class SettingsWidget(QWidget):
                 left_eye=face.left_eye,
                 face_width_px=face.bbox[2],
                 frame_width=frame_w,
+                hfov_deg=cfg.camera_hfov_deg,
             )
             self.cal_status.setText(
                 f"Calibrated at {known:.0f} cm -> lens scale = {self._focal_scale:.4f} (click Save Settings)"
@@ -1437,6 +1499,7 @@ class SettingsWidget(QWidget):
             camera_hfov_deg=existing_cfg.camera_hfov_deg,
             focal_scale=self._focal_scale,
             camera_device=str(self.cam_combo.currentData() or "auto"),
+            low_light_boost=self.low_light_chk.isChecked(),
             auth_timeout_sec=float(self.timeout_spin.value()),
             required_matches=int(self.frames_spin.value()),
             services={k: chk.isChecked() for k, chk in self.svc_checks.items()},
@@ -1455,7 +1518,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self, username: str | None = None) -> None:
         super().__init__()
-        self.username = username or getpass.getuser()
+        self.username = username or resolve_user_info()[0]
         self.store = UserStore(username=self.username)
         self._engine: Any = None
         self._engine_error: str | None = None

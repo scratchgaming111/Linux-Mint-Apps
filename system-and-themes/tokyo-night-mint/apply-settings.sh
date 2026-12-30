@@ -7,8 +7,20 @@ gsettings set org.cinnamon.theme name 'TokyoNight-Sapphire'
 gsettings set org.cinnamon.desktop.wm.preferences theme 'TokyoNight-Sapphire'
 gsettings set org.cinnamon.desktop.wm.preferences button-layout ':minimize,maximize,close'
 
+CURSOR_THEME="Bibata-Modern-Ice"
+if [[ ! -d "$HOME/.icons/$CURSOR_THEME" && ! -d "/usr/share/icons/$CURSOR_THEME" ]]; then
+  if [[ -d "/usr/share/icons/Bibata-Modern-Classic" || -d "$HOME/.icons/Bibata-Modern-Classic" ]]; then
+    echo "Note: $CURSOR_THEME not installed; falling back to Bibata-Modern-Classic."
+    CURSOR_THEME="Bibata-Modern-Classic"
+  else
+    CURSOR_THEME=""
+  fi
+fi
+
 gsettings set org.cinnamon.desktop.interface icon-theme 'Tokyonight-Dark-Cyan'
-gsettings set org.cinnamon.desktop.interface cursor-theme 'Bibata-Modern-Ice'
+if [[ -n "$CURSOR_THEME" ]]; then
+  gsettings set org.cinnamon.desktop.interface cursor-theme "$CURSOR_THEME"
+fi
 gsettings set org.cinnamon.desktop.interface cursor-size 24
 
 gsettings set org.cinnamon.desktop.interface font-name 'Inter 10'
@@ -19,17 +31,19 @@ gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark'
 gsettings set org.gnome.desktop.interface font-name 'Inter 10'
 gsettings set org.gnome.desktop.interface document-font-name 'Inter 10'
 gsettings set org.gnome.desktop.interface monospace-font-name 'JetBrains Mono 10'
-gsettings set org.gnome.desktop.interface cursor-theme 'Bibata-Modern-Ice'
+if [[ -n "$CURSOR_THEME" ]]; then
+  gsettings set org.gnome.desktop.interface cursor-theme "$CURSOR_THEME"
+fi
 gsettings set org.x.apps.portal color-scheme 'prefer-dark' 2>/dev/null || true
 
 # --- GTK3 & GTK4 settings.ini (prefer dark theme everywhere) ---
 for gtk_cfg_dir in "$HOME/.config/gtk-3.0" "$HOME/.config/gtk-4.0"; do
   mkdir -p "$gtk_cfg_dir"
-  cat << 'EOF' > "$gtk_cfg_dir/settings.ini"
+  cat << EOF > "$gtk_cfg_dir/settings.ini"
 [Settings]
 gtk-theme-name=TokyoNight-Sapphire
 gtk-icon-theme-name=Tokyonight-Dark-Cyan
-gtk-cursor-theme-name=Bibata-Modern-Ice
+${CURSOR_THEME:+gtk-cursor-theme-name=$CURSOR_THEME}
 gtk-cursor-theme-size=24
 gtk-font-name=Inter 10
 gtk-application-prefer-dark-theme=1

@@ -6,6 +6,6 @@ Exec=/usr/bin/uncensored-ai-control
 Icon=uncensored-ai-control
 Terminal=false
 Type=Application
-Categories=Development;Utility;
+Categories=Projects;Development;Utility;
 Keywords=ai;llm;llama;opencode;uncensored;vulkan;server;qwen;
 StartupNotify=true
