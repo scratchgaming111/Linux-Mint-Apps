@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import html
+import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -38,7 +40,8 @@ from PyQt6.QtWidgets import (
     QMenu,
 )
 
-from .ai_agent import AVAILABLE_MODELS, AgentTurnResult, AoH2AIAgent
+from . import __version__
+from .ai_agent import AVAILABLE_MODELS, STRATEGY_PRESETS, AgentTurnResult, AoH2AIAgent
 from .bridge_client import BridgeClient
 from .game_files import GameFilesManager
 from .hotkey import (
@@ -51,30 +54,32 @@ from .hotkey import (
 )
 
 
+EXPECTED_BRIDGE_VERSION = "2.0"
+
 DARK_QSS = """
 QMainWindow, QWidget {
-    background-color: #141820;
-    color: #e6dfd3;
+    background-color: #161822;
+    color: #e2e8f0;
     font-family: "Inter", "Segoe UI", "DejaVu Sans", sans-serif;
     font-size: 13px;
 }
 QFrame#HeaderBar {
-    background-color: #1b2230;
-    border-bottom: 1px solid #353f52;
+    background-color: #12141c;
+    border-bottom: 1px solid #2d3348;
 }
 QFrame#HudStrip {
-    background-color: #191f2b;
-    border: 1px solid #2e3748;
+    background-color: #1e2230;
+    border: 1px solid #2d3348;
     border-radius: 8px;
 }
 QTabWidget::pane {
-    border: 1px solid #2d3646;
+    border: 1px solid #2d3348;
     border-radius: 6px;
-    background-color: #171c26;
+    background-color: #161822;
 }
 QTabBar::tab {
-    background-color: #1d2432;
-    color: #b5bcc9;
+    background-color: #12141c;
+    color: #94a3b8;
     padding: 8px 16px;
     border-top-left-radius: 6px;
     border-top-right-radius: 6px;
@@ -82,17 +87,21 @@ QTabBar::tab {
     font-weight: 600;
 }
 QTabBar::tab:selected {
-    background-color: #293347;
-    color: #f3c96b;
-    border-bottom: 2px solid #f3c96b;
+    background-color: #1e2230;
+    color: #7dcfff;
+    border-bottom: 2px solid #7dcfff;
+}
+QTabBar::tab:hover:!selected {
+    color: #f8fafc;
 }
 QGroupBox {
-    border: 1px solid #2d3646;
+    background-color: #1e2230;
+    border: 1px solid #2d3348;
     border-radius: 8px;
     margin-top: 10px;
     padding-top: 12px;
     font-weight: 600;
-    color: #f3c96b;
+    color: #7aa2f7;
 }
 QGroupBox::title {
     subcontrol-origin: margin;
@@ -100,70 +109,97 @@ QGroupBox::title {
     padding: 0 6px;
 }
 QPushButton {
-    background-color: #252e40;
-    color: #e9e4da;
-    border: 1px solid #3a465e;
+    background-color: #1e2230;
+    color: #e2e8f0;
+    border: 1px solid #333b54;
     border-radius: 6px;
     padding: 6px 12px;
     font-weight: 600;
 }
 QPushButton:hover {
-    background-color: #303c54;
-    border-color: #f3c96b;
+    background-color: #272d42;
+    border-color: #7dcfff;
+    color: #f8fafc;
 }
 QPushButton:pressed {
-    background-color: #1f2737;
+    background-color: #141722;
+}
+QPushButton:disabled {
+    background-color: #141722;
+    color: #475569;
+    border-color: #24293a;
 }
 QPushButton#PrimaryBtn {
-    background-color: #b68328;
-    color: #11151d;
-    border: 1px solid #e0ad4f;
+    background-color: #172a45;
+    color: #7dcfff;
+    border: 1px solid #7aa2f7;
 }
 QPushButton#PrimaryBtn:hover {
-    background-color: #d19b38;
+    background-color: #213a5e;
+    color: #f8fafc;
+    border-color: #7dcfff;
 }
 QPushButton#ChipBtn {
-    background-color: #1e2636;
-    color: #d6deec;
-    border: 1px solid #344157;
+    background-color: #141722;
+    color: #cbd5e1;
+    border: 1px solid #333b54;
     border-radius: 14px;
     padding: 4px 11px;
     font-size: 12px;
     font-weight: 500;
 }
 QPushButton#ChipBtn:hover {
-    border-color: #f3c96b;
-    color: #f3c96b;
+    border-color: #7dcfff;
+    color: #7dcfff;
 }
 QPushButton#DangerBtn {
-    background-color: #5c2329;
-    border: 1px solid #8a353e;
+    background-color: #3a1922;
+    color: #fb7185;
+    border: 1px solid #881337;
 }
 QPushButton#DangerBtn:hover {
-    background-color: #772e35;
+    background-color: #4c1d2a;
+    border-color: #fb7185;
 }
 QPushButton#AutoAiBtn {
-    background-color: #223047;
-    color: #d7e4f8;
-    border: 1px solid #425a82;
+    background-color: #172a45;
+    color: #cbd5e1;
+    border: 1px solid #334155;
 }
 QPushButton#AutoAiBtn:hover {
-    border-color: #f3c96b;
+    border-color: #7dcfff;
 }
 QPushButton#AutoAiBtn:checked {
-    background-color: #1f5a38;
-    color: #b8ffd2;
-    border: 1px solid #48c77b;
+    background-color: #14332a;
+    color: #4ade80;
+    border: 1px solid #4ade80;
 }
 QLineEdit, QPlainTextEdit, QTextBrowser, QComboBox, QSpinBox, QDoubleSpinBox, QListWidget {
-    background-color: #10141b;
-    color: #eae4d8;
-    border: 1px solid #313b4d;
+    background-color: #141722;
+    color: #e2e8f0;
+    border: 1px solid #333b54;
     border-radius: 6px;
     padding: 5px 8px;
 }
-QLineEdit:focus, QPlainTextEdit:focus {
-    border-color: #f3c96b;
+QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
+    border-color: #7dcfff;
+}
+QScrollBar:vertical {
+    background: #12141c;
+    width: 10px;
+    border-radius: 5px;
+}
+QScrollBar::handle:vertical {
+    background: #333b54;
+    border-radius: 5px;
+    min-height: 24px;
+}
+QScrollBar::handle:vertical:hover {
+    background: #7aa2f7;
+}
+QCheckBox {
+    color: #e2e8f0;
+    spacing: 6px;
 }
 """
 
@@ -173,10 +209,10 @@ def make_tray_icon() -> QIcon:
     pix.fill(Qt.GlobalColor.transparent)
     p = QPainter(pix)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setBrush(QColor("#1b2230"))
-    p.setPen(QColor("#f3c96b"))
+    p.setBrush(QColor("#161822"))
+    p.setPen(QColor("#7dcfff"))
     p.drawRoundedRect(4, 4, 56, 56, 12, 12)
-    p.setPen(QColor("#f3c96b"))
+    p.setPen(QColor("#7dcfff"))
     font = p.font()
     font.setBold(True)
     font.setPointSize(19)
@@ -256,13 +292,14 @@ class ModMenuWindow(QMainWindow):
         self._bridge_was_connected = False
         self._was_in_campaign = False
         self._last_ai_auto_turn: Optional[int] = None
+        self._all_editable_files: List[str] = []
 
-        self.setWindowTitle("AoH2 AI Mod Menu")
+        self.setWindowTitle(f"AoH2 AI Mod Menu v{__version__}")
         self.setWindowFlags(
             Qt.WindowType.Window
             | Qt.WindowType.WindowStaysOnTopHint
         )
-        self.resize(1020, 740)
+        self.resize(1080, 770)
         self.setStyleSheet(DARK_QSS)
         self.setWindowIcon(make_tray_icon())
 
@@ -292,12 +329,12 @@ class ModMenuWindow(QMainWindow):
         hl = QHBoxLayout(header)
         hl.setContentsMargins(10, 8, 10, 8)
 
-        title = QLabel("Age of History II — AI Mod Menu")
-        title.setStyleSheet("font-size: 16px; font-weight: 700; color: #f3c96b;")
+        title = QLabel(f"Age of History II — AI Mod Menu <span style='color:#7dcfff;font-size:12px;'>v{__version__}</span>")
+        title.setStyleSheet("font-size: 16px; font-weight: 700; color: #f8fafc;")
         hl.addWidget(title)
 
         self.conn_badge = QLabel("CHECKING...")
-        self.conn_badge.setStyleSheet("padding: 3px 9px; border-radius: 10px; background: #333b4d; font-weight: 700; font-size: 11px;")
+        self.conn_badge.setStyleSheet("padding: 3px 9px; border-radius: 10px; background: #172a45; color: #7dcfff; font-weight: 700; font-size: 11px;")
         hl.addWidget(self.conn_badge)
 
         hl.addStretch()
@@ -339,8 +376,10 @@ class ModMenuWindow(QMainWindow):
         # Live HUD strip
         hud = QFrame()
         hud.setObjectName("HudStrip")
-        hud_l = QHBoxLayout(hud)
-        hud_l.setContentsMargins(12, 6, 12, 6)
+        hud_v = QVBoxLayout(hud)
+        hud_v.setContentsMargins(12, 6, 12, 6)
+        hud_v.setSpacing(3)
+        hud_l = QHBoxLayout()
         self.hud_labels: Dict[str, QLabel] = {}
         for key, caption in [
             ("civ", "Civ: —"),
@@ -352,9 +391,26 @@ class ModMenuWindow(QMainWindow):
             ("prov", "Selected: —"),
         ]:
             lbl = QLabel(caption)
-            lbl.setStyleSheet("font-weight: 600; color: #d9e0ec;")
+            lbl.setStyleSheet("font-weight: 600; color: #e2e8f0;")
             hud_l.addWidget(lbl)
             self.hud_labels[key] = lbl
+        hud_v.addLayout(hud_l)
+
+        hud_l2 = QHBoxLayout()
+        for key, caption in [
+            ("pop", "Pop: —"),
+            ("econ", "Econ: —"),
+            ("army", "Army: —"),
+            ("provs", "Provinces: —"),
+            ("wars", "Wars: —"),
+            ("rts", "RTS: —"),
+        ]:
+            lbl = QLabel(caption)
+            lbl.setStyleSheet("font-size: 12px; color: #94a3b8;")
+            hud_l2.addWidget(lbl)
+            self.hud_labels[key] = lbl
+        hud_l2.addStretch()
+        hud_v.addLayout(hud_l2)
         main_layout.addWidget(hud)
 
         # Tabs
@@ -415,6 +471,12 @@ class ModMenuWindow(QMainWindow):
         self.auto_spectator_cb.toggled.connect(self._on_spectator_option_changed)
         ab_l.addWidget(self.auto_spectator_cb)
 
+        self.preset_combo = QComboBox()
+        for text_val, label in STRATEGY_PRESETS:
+            self.preset_combo.addItem(label, text_val)
+        self.preset_combo.currentIndexChanged.connect(self._on_strategy_preset_changed)
+        ab_l.addWidget(self.preset_combo)
+
         self.auto_directive_in = QLineEdit()
         self.auto_directive_in.setPlaceholderText("Optional AI strategy (e.g. 'Peaceful economy' or 'Conquer neighbors')...")
         self.auto_directive_in.editingFinished.connect(self._on_auto_options_changed)
@@ -445,8 +507,8 @@ class ModMenuWindow(QMainWindow):
         self.chat_view = QTextBrowser()
         self.chat_view.setOpenExternalLinks(False)
         self.chat_view.setHtml(
-            "<p style='color:#9fb0c9;'><b>Preloaded AI Ready!</b> Press <b>Ins (Fn+Del)</b> anytime in game and tell me what to inspect or change "
-            "(gold, movement, diplomacy, tech, armies, province stats, wars/peace, alliances, or game JSON files).</p>"
+            f"<p style='color:#94a3b8;'><b>Preloaded AI v{__version__} Ready!</b> Press <b>Ins (Fn+Del)</b> anytime in game and tell me what to inspect or change "
+            "(gold, movement, diplomacy, tech, armies, province stats, RTS pause/speed, wars/peace, alliances, or game JSON files).</p>"
         )
         lay.addWidget(self.chat_view, 1)
 
@@ -464,7 +526,7 @@ class ModMenuWindow(QMainWindow):
         lay.addLayout(inp_row)
 
         self.ai_status_lbl = QLabel("")
-        self.ai_status_lbl.setStyleSheet("color: #f3c96b; font-size: 12px;")
+        self.ai_status_lbl.setStyleSheet("color: #7dcfff; font-size: 12px;")
         lay.addWidget(self.ai_status_lbl)
         return w
 
@@ -640,6 +702,19 @@ class ModMenuWindow(QMainWindow):
         cl.addWidget(btn_peace)
         grid.addWidget(custom_box, 2, 0, 1, 2)
 
+        # Real-time (RTS) Clock Controls
+        rts_box = QGroupBox("Real-Time (RTS) Controls")
+        rts_l = QHBoxLayout(rts_box)
+        btn_rts_toggle = QPushButton("Pause / Resume RTS")
+        btn_rts_toggle.clicked.connect(lambda: self._quick_action([{"type": "set_rts_state", "togglePause": True}], "Toggled RTS Pause"))
+        rts_l.addWidget(btn_rts_toggle)
+        for spd in (1, 2, 3, 4, 5):
+            sb = QPushButton(f"Speed {spd}")
+            sb.clicked.connect(lambda _=False, s=spd: self._quick_action([{"type": "set_rts_state", "speed": s, "paused": False}], f"RTS Speed {s}"))
+            rts_l.addWidget(sb)
+        rts_l.addStretch()
+        grid.addWidget(rts_box, 3, 0, 1, 2)
+
         lay.addLayout(grid)
         lay.addStretch()
         return w
@@ -664,7 +739,7 @@ class ModMenuWindow(QMainWindow):
         pl.addLayout(search_row)
 
         self.prov_title_lbl = QLabel("No province loaded")
-        self.prov_title_lbl.setStyleSheet("color: #f3c96b; font-weight: 700;")
+        self.prov_title_lbl.setStyleSheet("color: #7dcfff; font-weight: 700;")
         pl.addWidget(self.prov_title_lbl)
 
         form = QFormLayout()
@@ -711,6 +786,9 @@ class ModMenuWindow(QMainWindow):
         max_bld_btn = QPushButton("Max Buildings")
         max_bld_btn.clicked.connect(self._max_province_editor_buildings)
         p_btn_row.addWidget(max_bld_btn)
+        focus_p_btn = QPushButton("Select on Map")
+        focus_p_btn.clicked.connect(lambda: self._quick_action([{"type": "select_province", "provinceId": self.ed_prov_id.value()}], f"Focused province #{self.ed_prov_id.value()}"))
+        p_btn_row.addWidget(focus_p_btn)
         apply_p_btn = QPushButton("Apply Province Changes")
         apply_p_btn.setObjectName("PrimaryBtn")
         apply_p_btn.clicked.connect(self._apply_province_editor)
@@ -766,13 +844,13 @@ class ModMenuWindow(QMainWindow):
         peace_row.addWidget(self.auto_reject_peace_cb)
         peace_row.addStretch()
         self.peace_rejected_lbl = QLabel("Auto-declined: 0")
-        self.peace_rejected_lbl.setStyleSheet("color: #9fb0c9; font-size: 12px;")
+        self.peace_rejected_lbl.setStyleSheet("color: #94a3b8; font-size: 12px;")
         peace_row.addWidget(self.peace_rejected_lbl)
         dl.addLayout(peace_row)
 
         self.wars_summary_lbl = QLabel("Active Wars: —")
         self.wars_summary_lbl.setWordWrap(True)
-        self.wars_summary_lbl.setStyleSheet("color: #9fb0c9; font-size: 12px; margin-top: 6px;")
+        self.wars_summary_lbl.setStyleSheet("color: #94a3b8; font-size: 12px; margin-top: 6px;")
         dl.addWidget(self.wars_summary_lbl)
         dl.addStretch()
 
@@ -808,6 +886,10 @@ class ModMenuWindow(QMainWindow):
         left_panel = QWidget()
         ll = QVBoxLayout(left_panel)
         ll.addWidget(QLabel("Editable Game Files (AoCII/):"))
+        self.file_filter_in = QLineEdit()
+        self.file_filter_in.setPlaceholderText("Filter files (e.g. Governments, scenarios, config)...")
+        self.file_filter_in.textChanged.connect(self._filter_files_list)
+        ll.addWidget(self.file_filter_in)
         self.files_list = QListWidget()
         self.files_list.itemClicked.connect(self._on_file_selected)
         ll.addWidget(self.files_list, 2)
@@ -943,6 +1025,17 @@ class ModMenuWindow(QMainWindow):
     def _on_auto_options_changed(self) -> None:
         self.settings.setValue("ai_auto_every_turn", self.auto_every_turn_cb.isChecked())
         self.settings.setValue("ai_auto_directive", self.auto_directive_in.text().strip())
+
+    def _on_strategy_preset_changed(self) -> None:
+        preset_text = self.preset_combo.currentData()
+        if preset_text:
+            self.auto_directive_in.setText(str(preset_text))
+            self._on_auto_options_changed()
+
+    def _update_undo_button(self) -> None:
+        n = len(self.agent.undo_stack)
+        self.undo_btn.setEnabled(n > 0)
+        self.undo_btn.setText(f"Undo Last Change ({n})" if n > 0 else "Undo Last Change")
 
     def _on_spectator_option_changed(self, checked: bool) -> None:
         self.settings.setValue("ai_auto_spectator", checked)
@@ -1095,7 +1188,17 @@ class ModMenuWindow(QMainWindow):
         self.hide_to_game()
 
     def launch_game(self) -> None:
-        subprocess.Popen(["steam", "steam://rungameid/603850"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if shutil.which("steam"):
+            cmd = ["steam", "steam://rungameid/603850"]
+        elif shutil.which("flatpak"):
+            cmd = ["flatpak", "run", "com.valvesoftware.Steam", "steam://rungameid/603850"]
+        else:
+            QMessageBox.warning(self, "Launch AoH2", "Steam executable was not found on PATH.")
+            return
+        try:
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            QMessageBox.warning(self, "Launch AoH2", f"Could not launch Steam: {exc}")
 
     def refresh_status(self) -> None:
         if self._status_worker and self._status_worker.isRunning():
@@ -1117,17 +1220,29 @@ class ModMenuWindow(QMainWindow):
                     "Age of History II window detected, but the in-game bridge on port 47202 is not responding. "
                     "Close and relaunch the game so the patched AoC2.exe loads."
                 )
-                self.conn_badge.setStyleSheet("padding: 3px 9px; border-radius: 10px; background: #5a3c1a; color: #ffd699; font-weight: 700; font-size: 11px;")
+                self.conn_badge.setStyleSheet("padding: 3px 9px; border-radius: 10px; background: #362814; color: #fbbf24; font-weight: 700; font-size: 11px;")
             else:
                 self.conn_badge.setText("GAME OFFLINE (DISK MODE)")
                 self.conn_badge.setToolTip("")
-                self.conn_badge.setStyleSheet("padding: 3px 9px; border-radius: 10px; background: #4a2a2a; color: #ffbbbb; font-weight: 700; font-size: 11px;")
-            for k, cap in [("civ", "Civ: —"), ("turn", "Turn: —"), ("money", "Gold: —"), ("move", "Move: —"), ("diplo", "Diplo: —"), ("tech", "Tech: —"), ("prov", "Selected: —")]:
+                self.conn_badge.setStyleSheet("padding: 3px 9px; border-radius: 10px; background: #3a1922; color: #fb7185; font-weight: 700; font-size: 11px;")
+            for k, cap in [
+                ("civ", "Civ: —"), ("turn", "Turn: —"), ("money", "Gold: —"),
+                ("move", "Move: —"), ("diplo", "Diplo: —"), ("tech", "Tech: —"),
+                ("prov", "Selected: —"), ("pop", "Pop: —"), ("econ", "Econ: —"),
+                ("army", "Army: —"), ("provs", "Provinces: —"), ("wars", "Wars: —"),
+                ("rts", "RTS: —"),
+            ]:
                 self.hud_labels[k].setText(cap)
             self.wars_summary_lbl.setText("Active Wars: —")
             self._update_auto_ai_button_ui()
             return
-        self.conn_badge.setToolTip("")
+        bridge_ver = str(st.get("bridgeVersion") or "1.0")
+        bridge_outdated = bridge_ver != EXPECTED_BRIDGE_VERSION
+        self.conn_badge.setToolTip(
+            f"Bridge v{bridge_ver} is outdated (expected v{EXPECTED_BRIDGE_VERSION}). Re-patch & restart AoH2 for v2.0 features."
+            if bridge_outdated
+            else f"Live Mod Bridge v{bridge_ver} active on 127.0.0.1:47202"
+        )
         just_connected = not self._bridge_was_connected
         self._bridge_was_connected = True
         rejected_count = int(st.get("peaceOffersRejected", 0) or 0)
@@ -1139,13 +1254,18 @@ class ModMenuWindow(QMainWindow):
         if just_connected or (
             "autoRejectPeace" in st and bool(st.get("autoRejectPeace")) != self._auto_reject_peace
         ):
-            self.bridge.run_actions([{"type": "set_auto_reject_peace", "enabled": self._auto_reject_peace}])
+            want_reject = self._auto_reject_peace
+            threading.Thread(
+                target=lambda: self.bridge.run_actions([{"type": "set_auto_reject_peace", "enabled": want_reject}]),
+                daemon=True,
+            ).start()
 
         if not st.get("inCampaign"):
             self._was_in_campaign = False
             self._last_ai_auto_turn = None
-            self.conn_badge.setText("CONNECTED (MAIN MENU)")
-            self.conn_badge.setStyleSheet("padding: 3px 9px; border-radius: 10px; background: #4b4322; color: #f3c96b; font-weight: 700; font-size: 11px;")
+            tag = f"v{bridge_ver}" + (" — UPDATE" if bridge_outdated else "")
+            self.conn_badge.setText(f"CONNECTED ({tag} MAIN MENU)")
+            self.conn_badge.setStyleSheet("padding: 3px 9px; border-radius: 10px; background: #362814; color: #fbbf24; font-weight: 700; font-size: 11px;")
             self.wars_summary_lbl.setText("Active Wars: —")
             self._update_auto_ai_button_ui()
             return
@@ -1154,8 +1274,13 @@ class ModMenuWindow(QMainWindow):
         self._was_in_campaign = True
         cur_turn = st.get("turn")
 
-        self.conn_badge.setText("LIVE CAMPAIGN CONNECTED")
-        self.conn_badge.setStyleSheet("padding: 3px 9px; border-radius: 10px; background: #1e4b30; color: #9effbf; font-weight: 700; font-size: 11px;")
+        ver_tag = f"v{bridge_ver}" + (" [OLD]" if bridge_outdated else "")
+        self.conn_badge.setText(f"LIVE CAMPAIGN ({ver_tag})")
+        self.conn_badge.setStyleSheet(
+            "padding: 3px 9px; border-radius: 10px; background: #362814; color: #fbbf24; font-weight: 700; font-size: 11px;"
+            if bridge_outdated
+            else "padding: 3px 9px; border-radius: 10px; background: #14332a; color: #4ade80; font-weight: 700; font-size: 11px;"
+        )
         p = st.get("player") or {}
         ap = st.get("activeProvince")
         ideo = f" ({p.get('ideologyName')})" if p.get("ideologyName") else ""
@@ -1169,6 +1294,15 @@ class ModMenuWindow(QMainWindow):
             self.hud_labels["prov"].setText(f"Selected: {ap.get('name')} (#{ap.get('provinceId')}, Army {ap.get('army', 0):,})")
         else:
             self.hud_labels["prov"].setText("Selected: None")
+
+        self.hud_labels["pop"].setText(f"Pop: {p.get('totalPopulation', 0):,}")
+        self.hud_labels["econ"].setText(f"Econ: {p.get('totalEconomy', 0):,}")
+        self.hud_labels["army"].setText(f"Army: {p.get('totalArmy', 0):,}")
+        self.hud_labels["provs"].setText(f"Provinces: {p.get('numProvinces', 0)}")
+        wars_now = st.get("wars") or []
+        self.hud_labels["wars"].setText(f"Wars: {len(wars_now)}")
+        rts_state = "Paused" if st.get("rtsPaused") else f"Running ({st.get('rtsSpeed', 1)}x)"
+        self.hud_labels["rts"].setText(f"RTS: {rts_state}")
 
         if st.get("_ideologies"):
             self._ideologies_loaded = True
@@ -1220,11 +1354,11 @@ class ModMenuWindow(QMainWindow):
                     self._trigger_ai_auto_everything(is_round_start=is_round_start)
         self._update_auto_ai_button_ui()
 
-    def _append_chat(self, who: str, text: str, color: str = "#e6dfd3", extra: str = "") -> None:
+    def _append_chat(self, who: str, text: str, color: str = "#e2e8f0", extra: str = "") -> None:
         safe = html.escape(text).replace("\n", "<br>")
-        extra_html = f"<div style='color:#93a6c2;font-size:11px;margin-top:3px;'>{html.escape(extra)}</div>" if extra else ""
+        extra_html = f"<div style='color:#94a3b8;font-size:11px;margin-top:3px;'>{html.escape(extra)}</div>" if extra else ""
         self.chat_view.append(
-            f"<div style='margin:6px 0;padding:8px 10px;background:#1b2230;border-left:3px solid {color};border-radius:4px;'>"
+            f"<div style='margin:6px 0;padding:8px 10px;background:#1e2230;border-left:3px solid {color};border-radius:4px;'>"
             f"<b style='color:{color};'>{html.escape(who)}:</b> {safe}{extra_html}</div>"
         )
 
@@ -1263,12 +1397,12 @@ class ModMenuWindow(QMainWindow):
         extra = " | ".join(extra_parts)
 
         if res.ok:
-            self._append_chat("AI Modder", res.summary, "#f3c96b", extra)
+            self._append_chat("AI Modder", res.summary, "#7dcfff", extra)
         else:
             msg = res.summary + ("\nError: " + res.error if res.error else res.error)
-            self._append_chat("AI Error", msg.strip(), "#ff7b7b", extra)
+            self._append_chat("AI Error", msg.strip(), "#fb7185", extra)
 
-        self.undo_btn.setEnabled(len(self.agent.undo_stack) > 0)
+        self._update_undo_button()
         self._update_auto_ai_button_ui()
         self._refresh_files_and_backups()
         self.refresh_status()
@@ -1276,15 +1410,16 @@ class ModMenuWindow(QMainWindow):
     def undo_last_action(self) -> None:
         res = self.agent.undo_last()
         if res.get("ok"):
-            self._append_chat("Undo", res.get("summary", "Reverted."), "#7be09b")
+            self._append_chat("Undo", res.get("summary", "Reverted."), "#4ade80")
         else:
-            self._append_chat("Undo Failed", res.get("error", "Could not undo."), "#ff7b7b")
-        self.undo_btn.setEnabled(len(self.agent.undo_stack) > 0)
+            self._append_chat("Undo Failed", res.get("error", "Could not undo."), "#fb7185")
+        self._update_undo_button()
         self._update_auto_ai_button_ui()
         self._refresh_files_and_backups()
         self.refresh_status()
 
     def _quick_action(self, actions: List[Dict[str, Any]], toast: str) -> None:
+        status_before = self.last_status
         res = self.bridge.run_actions(actions, toast=f"[Mod Menu] {toast}")
         if not res.get("ok"):
             QMessageBox.warning(self, "Mod Menu", str(res.get("error", "Action failed (is a campaign loaded?)")))
@@ -1293,6 +1428,8 @@ class ModMenuWindow(QMainWindow):
             errs = [r.get("error") for r in results if not r.get("ok")]
             if errs:
                 QMessageBox.warning(self, "Mod Menu", "\n".join(str(e) for e in errs))
+            if self.agent.record_manual_actions(status_before, actions, results):
+                self._update_undo_button()
         self.refresh_status()
 
     def _apply_ideology_cheat(self) -> None:
@@ -1417,15 +1554,21 @@ class ModMenuWindow(QMainWindow):
             QMessageBox.warning(self, "Live Bridge Error", str(exc))
 
     def _refresh_files_and_backups(self) -> None:
-        self.files_list.clear()
-        for rel in self.files.list_editable_files():
-            self.files_list.addItem(rel)
+        self._all_editable_files = self.files.list_editable_files()
+        self._filter_files_list(self.file_filter_in.text() if hasattr(self, "file_filter_in") else "")
 
         self.backups_list.clear()
         for b in self.files.list_backups():
             item = QListWidgetItem(f"{b['created']} — {b['rel_path']}")
             item.setData(Qt.ItemDataRole.UserRole, b["backup_path"])
             self.backups_list.addItem(item)
+
+    def _filter_files_list(self, text: str) -> None:
+        needle = (text or "").strip().lower()
+        self.files_list.clear()
+        for rel in self._all_editable_files:
+            if not needle or needle in rel.lower():
+                self.files_list.addItem(rel)
 
     def _on_file_selected(self, item: QListWidgetItem) -> None:
         rel = item.text()

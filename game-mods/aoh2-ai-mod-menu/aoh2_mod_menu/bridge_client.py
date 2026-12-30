@@ -34,6 +34,12 @@ class BridgeClient:
         except Exception:
             return None
 
+    def health(self) -> Dict[str, Any]:
+        try:
+            return self._get("/health", timeout=1.0)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
     def get_status(self) -> Dict[str, Any]:
         try:
             return self._get("/status", timeout=2.5)

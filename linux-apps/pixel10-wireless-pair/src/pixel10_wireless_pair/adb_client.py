@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
+import pwd
 import re
 import shlex
 import shutil
@@ -116,28 +117,117 @@ class ActionResult:
     hint: str = ""
 
 
-def find_adb() -> str | None:
-    """Locate the `adb` binary across PATH and common Android SDK locations."""
-    found = shutil.which("adb")
-    if found:
-        return found
-    candidates: list[Path] = []
+_ADB_VERSION_CACHE: dict[tuple[str, int], tuple[str, tuple[int, ...]]] = {}
+_ADB_VERSION_RE = re.compile(r"^\s*Version\s+([^\s]+)", re.MULTILINE)
+
+
+def _coerce_text(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
+
+
+def _parse_adb_version_tuple(version_str: str) -> tuple[int, ...]:
+    """Parse a version string like '37.0.3-16887417' or '34.0.5-debian' into ints."""
+    match = re.match(r"(\d+(?:\.\d+)*)", version_str.strip())
+    if not match:
+        return ()
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def _probe_adb_version(adb_path: str) -> tuple[str, tuple[int, ...]]:
+    """Return (version_string, version_tuple) for an adb binary, cached by realpath/mtime."""
+    try:
+        real = os.path.realpath(adb_path)
+        mtime_ns = os.stat(real).st_mtime_ns
+    except OSError:
+        real = adb_path
+        mtime_ns = 0
+
+    cache_key = (real, mtime_ns)
+    cached = _ADB_VERSION_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    res = run_command([adb_path, "--version"], timeout=4)
+    ver_str = ""
+    if res.returncode == 0:
+        match = _ADB_VERSION_RE.search(res.stdout)
+        if match:
+            ver_str = match.group(1).strip()
+    info = (ver_str, _parse_adb_version_tuple(ver_str))
+    _ADB_VERSION_CACHE[cache_key] = info
+    return info
+
+
+def get_adb_version(adb_path: str) -> str:
+    """Return the version string reported by `adb --version`, or empty string."""
+    return _probe_adb_version(adb_path)[0]
+
+
+def _candidate_adb_paths() -> list[Path]:
+    """Collect unique executable adb candidates across SDK installs and PATH."""
+    raw: list[Path] = []
     for env_key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
         val = os.environ.get(env_key, "").strip()
         if val:
-            candidates.append(Path(val) / "platform-tools" / "adb")
-    candidates.extend(
+            raw.append(Path(val) / "platform-tools" / "adb")
+    raw.append(Path.home() / "Android" / "Sdk" / "platform-tools" / "adb")
+
+    sudo_user = os.environ.get("SUDO_USER", "").strip()
+    if sudo_user:
+        try:
+            raw.append(Path(pwd.getpwnam(sudo_user).pw_dir) / "Android" / "Sdk" / "platform-tools" / "adb")
+        except KeyError:
+            pass
+
+    found = shutil.which("adb")
+    if found:
+        raw.append(Path(found))
+
+    raw.extend(
         [
-            Path.home() / "Android" / "Sdk" / "platform-tools" / "adb",
+            Path("/usr/local/bin/adb"),
             Path("/usr/lib/android-sdk/platform-tools/adb"),
             Path("/usr/bin/adb"),
-            Path("/usr/local/bin/adb"),
         ]
     )
-    for candidate in candidates:
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    return None
+
+    unique: list[Path] = []
+    seen_real: set[str] = set()
+    for candidate in raw:
+        if not (candidate.is_file() and os.access(candidate, os.X_OK)):
+            continue
+        real = os.path.realpath(str(candidate))
+        if real in seen_real:
+            continue
+        seen_real.add(real)
+        unique.append(candidate)
+    return unique
+
+
+def find_adb() -> str | None:
+    """Locate the newest `adb` binary across Android SDK locations and PATH.
+
+    Prefers newer Google platform-tools (e.g. 37.x) over older distro packages
+    (e.g. 34.0.5-debian), which can crash with `protocol fault` when pairing
+    with newer Android devices such as Google Pixel 10.
+    """
+    candidates = _candidate_adb_paths()
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return str(candidates[0])
+
+    def _score(path: Path) -> tuple[tuple[int, ...], int]:
+        ver_str, ver_tuple = _probe_adb_version(str(path))
+        non_debian = 0 if "debian" in ver_str.lower() else 1
+        return (ver_tuple, non_debian)
+
+    best = max(candidates, key=_score)
+    return str(best)
 
 
 def find_avahi_tool(name: str) -> str | None:
@@ -175,12 +265,16 @@ def run_command(cmd: Sequence[str], timeout: int = DEFAULT_TIMEOUT) -> CommandRe
             stdout="",
             stderr=f"Command not found: {cmd[0]}",
         )
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        out = _coerce_text(exc.stdout)
+        err = _coerce_text(exc.stderr)
+        timeout_note = f"Timed out after {timeout}s."
+        combined_err = f"{err.rstrip()}\n{timeout_note}" if err.strip() else timeout_note
         return CommandResult(
             command=list(cmd),
             returncode=124,
-            stdout="",
-            stderr=f"Timed out after {timeout}s.",
+            stdout=out,
+            stderr=combined_err,
         )
 
 
@@ -278,11 +372,16 @@ def discover_services(timeout: int = 5) -> tuple[list[DiscoveredService], list[s
     for stype in (PAIRING_SERVICE_TYPE, CONNECT_SERVICE_TYPE):
         res = run_command([avahi_browse, "-rpt", stype], timeout=timeout)
         logs.append(f"$ {res.command_display}")
-        if res.stderr.strip():
+        found = parse_avahi_browse_output(res.stdout, default_service_type=stype)
+        if res.returncode == 124 and found:
+            logs.append(
+                f"avahi-browse timed out waiting on stale record(s); kept {len(found)} resolved service(s)."
+            )
+        elif res.stderr.strip():
             logs.append(res.stderr.strip())
             if "Daemon not running" in res.stderr:
                 hint = "Avahi daemon is not running. Start it with: sudo systemctl start avahi-daemon"
-        services.extend(parse_avahi_browse_output(res.stdout, default_service_type=stype))
+        services.extend(found)
 
     deduped: list[DiscoveredService] = []
     seen: set[tuple[str, str, int]] = set()
@@ -399,14 +498,60 @@ def _output_indicates_success(output: str, action: str) -> bool:
     return False
 
 
+def _is_adb_daemon_fault(output: str) -> bool:
+    """Return True if ADB failed because the server daemon crashed or dropped the socket."""
+    low = output.lower()
+    return any(
+        needle in low
+        for needle in (
+            "protocol fault",
+            "couldn't read status length",
+            "cannot connect to daemon",
+            "daemon still not running",
+            "error: closed",
+            "doesn't match this client",
+            "connection reset by peer",
+        )
+    )
+
+
+def _find_service_ip(services: Sequence[DiscoveredService], hostname: str) -> str:
+    """Look up an IP address for hostname from discovered mDNS services (IPv4 preferred)."""
+    target = hostname.strip().rstrip(".").lower()
+    if not target:
+        return ""
+    ipv6_fallback = ""
+    for svc in services:
+        if svc.hostname.strip().rstrip(".").lower() != target:
+            continue
+        addr = svc.address.strip().strip("[]")
+        if not addr or not is_ip_address(addr):
+            continue
+        if ":" not in addr:
+            return addr
+        if not ipv6_fallback:
+            ipv6_fallback = addr
+    return ipv6_fallback
+
+
 def troubleshoot_hint(output: str) -> str:
     """Return concise, actionable guidance for common wireless debugging errors."""
     low = output.lower()
     if "command not found" in low or "adb not found" in low:
         return "Install ADB: sudo apt install adb"
-    if "daemon not running" in low:
+    if "daemon not running" in low and "adb" not in low:
         return "Start Avahi: sudo systemctl start avahi-daemon"
-    if "wrong password" in low or "protocol fault" in low or "failed: wrong" in low:
+    if _is_adb_daemon_fault(output):
+        return (
+            "ADB server crashed or dropped the connection (common with older Debian adb 34.x). "
+            "Click 'Restart ADB' and retry, or install Android SDK platform-tools."
+        )
+    if (
+        "wrong password" in low
+        or "failed: wrong" in low
+        or "incorrect password" in low
+        or "unable to start pairing client" in low
+    ):
         return "Pairing code or QR session expired. Generate a fresh code/QR on your Pixel 10 and try again."
     if "connection refused" in low:
         return "Port changed or closed. Re-open Wireless debugging on your Google Pixel 10 and check the current port."
@@ -472,6 +617,16 @@ def _connect_and_verify_pixel10(
     out = res.combined_output
     if out:
         logs.append(out)
+
+    if not (res.returncode == 0 and _output_indicates_success(out, "connect")) and _is_adb_daemon_fault(out):
+        logs.append("Detected ADB daemon/protocol fault; restarting ADB server and retrying connect once...")
+        restart_res = restart_adb_server(adb_path=adb)
+        logs.extend(restart_res.logs)
+        res = run_command([adb, "connect", target_endpoint], timeout=15)
+        logs.append(f"$ {res.command_display}")
+        out = res.combined_output
+        if out:
+            logs.append(out)
 
     if not (res.returncode == 0 and _output_indicates_success(out, "connect")):
         return ActionResult(
@@ -597,14 +752,30 @@ def pair_and_verify(
         if found_ip:
             resolved_ip = found_ip
             pair_host = found_ip
+        else:
+            svc_ip = _find_service_ip(services, target_host)
+            if svc_ip:
+                resolved_ip = svc_ip
+                pair_host = svc_ip
+                logs.append(f"Resolved {target_host} from mDNS discovery -> {svc_ip}")
 
     pair_endpoint = Endpoint(host=pair_host, port=port, raw=f"{target_host}:{port}").format()
-    res = run_command([adb, "pair", pair_endpoint, secret], timeout=20)
     display_secret = "<qr-password>" if is_qr_password else secret
+    res = run_command([adb, "pair", pair_endpoint, secret], timeout=20)
     logs.append(f"$ {adb} pair {pair_endpoint} {display_secret}")
     out = res.combined_output
     if out:
         logs.append(out)
+
+    if not (res.returncode == 0 and _output_indicates_success(out, "pair")) and _is_adb_daemon_fault(out):
+        logs.append("Detected ADB daemon/protocol fault; restarting ADB server and retrying pair once...")
+        restart_res = restart_adb_server(adb_path=adb)
+        logs.extend(restart_res.logs)
+        res = run_command([adb, "pair", pair_endpoint, secret], timeout=20)
+        logs.append(f"$ {adb} pair {pair_endpoint} {display_secret}")
+        out = res.combined_output
+        if out:
+            logs.append(out)
 
     if not (res.returncode == 0 and _output_indicates_success(out, "pair")):
         return ActionResult(

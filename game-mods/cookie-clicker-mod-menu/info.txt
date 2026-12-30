@@ -2,10 +2,10 @@
 	"Name": "Cookie Mod Menu",
 	"ID": "cookie mod menu",
 	"Author": "Custom",
-	"Description": "Upgraded v2.0 Cookie Clicker-styled in-game mod menu with search, live buff/GC HUD, FtHoF predictor, minigame & stock market automation, Dragon aura switcher, and dev tools.",
-	"ModVersion": 2,
+	"Description": "v3.0 dark-themed in-game mod menu with smart stock trading, 5-cast season-aware FtHoF predictor & auto-cast, combo launcher, garden soil/auto-freeze controls, suffix number parser, key capture, presets, and activity log.",
+	"ModVersion": 3,
 	"GameVersion": 2.053,
-	"Date": "14/12/2026",
+	"Date": "30/12/2026",
 	"Dependencies": [],
 	"Disabled": 0
 }

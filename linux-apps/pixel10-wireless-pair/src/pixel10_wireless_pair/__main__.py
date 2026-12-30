@@ -15,6 +15,7 @@ from .adb_client import (
     discover_services,
     find_adb,
     find_avahi_tool,
+    get_adb_version,
     is_avahi_daemon_active,
     list_devices,
     pair_and_verify,
@@ -195,7 +196,10 @@ def main(argv: list[str] | None = None) -> int:
         return _print_result(res)
 
     if args.status:
-        print(f"adb:          {find_adb() or 'MISSING'}")
+        adb_bin = find_adb()
+        adb_ver = get_adb_version(adb_bin) if adb_bin else ""
+        adb_display = f"{adb_bin} ({adb_ver})" if adb_bin and adb_ver else (adb_bin or "MISSING")
+        print(f"adb:          {adb_display}")
         print(f"avahi-browse: {find_avahi_tool('avahi-browse') or 'MISSING'}")
         print(f"avahi-daemon: {'active' if is_avahi_daemon_active() else 'inactive'}")
         print(f"expected:     {cfg.expected_hostname or '(unset)'}")

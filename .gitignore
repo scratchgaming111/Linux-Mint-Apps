@@ -28,6 +28,7 @@ build/
 dist/
 deb-output/
 watch-output/
+android-output/
 *.deb
 *.apk
 

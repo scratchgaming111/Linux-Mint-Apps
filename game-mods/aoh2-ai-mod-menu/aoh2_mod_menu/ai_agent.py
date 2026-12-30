@@ -16,6 +16,30 @@ AVAILABLE_MODELS = [
     ("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High - Deepest)"),
 ]
 
+STRATEGY_PRESETS = [
+    ("", "Custom / No preset"),
+    (
+        "Balanced growth: keep healthy treasury, high happiness, steady technology, cores, and strong defenses while managing wars wisely.",
+        "Balanced Growth",
+    ),
+    (
+        "Peaceful economic superpower: maximize development, economy, farms, workshops, libraries, research, and friendly diplomacy; sign white peace in unnecessary wars.",
+        "Peaceful Economy",
+    ),
+    (
+        "World conquest: maximize army garrisons, military golden age, armoury/fort/supply infrastructure, high move points, and keep aggression high against rivals.",
+        "World Conquest",
+    ),
+    (
+        "Tech rush: prioritize science golden age, maximum research spending, libraries, development, and high technology gains while avoiding costly wars.",
+        "Tech Rush",
+    ),
+    (
+        "Defensive fortress: fortify borders, boost stability and happiness to 100%, eliminate revolt risk, clear loans, and keep relations positive with major powers.",
+        "Defensive Fortress",
+    ),
+]
+
 SYSTEM_INSTRUCTIONS = """You are the preloaded Single-Player AI Mod Assistant built into Age of History II.
 The user pressed Ins (Fn+Del) inside their single-player game and asked you to inspect or modify game data.
 
@@ -72,6 +96,8 @@ LIVE IN-GAME ACTIONS (when live bridge is connected & inCampaign=true):
   (Automatically declines all incoming peace treaty offers so the player never has to press Decline or Accept.)
 - {"type": "set_game_rules", "sandboxMode": true, "fogOfWar": 0, "spectatorMode": false, "gameSpeed": 1.0, "aiAggressiveness": 1.0, "colonization": true}
   (fogOfWar: 0=Off, 1=Classic, 2=Discovery)
+- {"type": "set_rts_state", "paused": false, "speed": 3}
+  (Controls real-time pause/unpause and speed 1-5)
 - {"type": "select_province", "province": "Berlin"}
 - {"type": "command", "cmd": "noliberity"}
 
@@ -205,6 +231,50 @@ class AoH2AIAgent:
                         **bld,
                     }
                 )
+            elif t == "bulk_civ_provinces" and isinstance(res.get("beforeProvinces"), list):
+                for b in res["beforeProvinces"]:
+                    if not isinstance(b, dict):
+                        continue
+                    bld = b.get("buildings") or {}
+                    reverse_actions.append(
+                        {
+                            "type": "set_province",
+                            "provinceId": b["provinceId"],
+                            "ownerCivId": b["ownerCivId"],
+                            "population": b["population"],
+                            "economy": b["economy"],
+                            "army": b["army"],
+                            "development": b["development"],
+                            "happiness": b["happiness"],
+                            "revolutionaryRisk": b["revolutionaryRisk"],
+                            **bld,
+                        }
+                    )
+            elif t == "diplomacy":
+                op = res.get("op")
+                if op == "set_relation" and "beforeRelationAB" in res:
+                    reverse_actions.append(
+                        {
+                            "type": "diplomacy",
+                            "op": "set_relation",
+                            "civA": res["civA"],
+                            "civB": res["civB"],
+                            "value": res["beforeRelationAB"],
+                        }
+                    )
+                elif op == "set_vassal" and "beforePuppetOf" in res:
+                    prev_lord = res["beforePuppetOf"]
+                    if prev_lord == res["civB"]:
+                        reverse_actions.append({"type": "diplomacy", "op": "free_vassal", "civA": res["civA"], "civB": res["civB"]})
+                    else:
+                        reverse_actions.append({"type": "diplomacy", "op": "set_vassal", "civA": prev_lord, "civB": res["civB"]})
+                elif op == "free_vassal" and "beforePuppetOf" in res and res["beforePuppetOf"] != res["civB"]:
+                    reverse_actions.append(
+                        {"type": "diplomacy", "op": "set_vassal", "civA": res["beforePuppetOf"], "civB": res["civB"]}
+                    )
+                elif op == "annex_civ" and isinstance(res.get("annexedProvinceIds"), list):
+                    for pid in res["annexedProvinceIds"]:
+                        reverse_actions.append({"type": "set_province", "provinceId": pid, "ownerCivId": res["civB"]})
             elif t == "set_ideology" and "before" in res:
                 reverse_actions.append({"type": "set_ideology", "civId": res["civId"], "ideologyId": res["before"]})
             elif t == "set_civ_stats" and p_civ_id is not None and res.get("civId") == p_civ_id:
@@ -224,6 +294,14 @@ class AoH2AIAgent:
                         "goldenAgeProsperity": ga.get("prosperity"),
                     }
                 )
+            elif t == "set_rts_state" and "beforePaused" in res:
+                reverse_actions.append(
+                    {
+                        "type": "set_rts_state",
+                        "paused": res["beforePaused"],
+                        "speed": res.get("beforeSpeed", 1),
+                    }
+                )
             elif t == "set_game_rules":
                 reverse_actions.append(
                     {
@@ -237,6 +315,20 @@ class AoH2AIAgent:
                 )
 
         return {"live_actions": reverse_actions, "file_backups": file_backups}
+
+    def record_manual_actions(
+        self,
+        status_before: Dict[str, Any],
+        actions: List[Dict[str, Any]],
+        live_results: List[Dict[str, Any]],
+    ) -> bool:
+        bundle = self._build_undo_bundle(status_before, actions, live_results, [])
+        if bundle["live_actions"]:
+            self.undo_stack.append(bundle)
+            if len(self.undo_stack) > 40:
+                self.undo_stack = self.undo_stack[-40:]
+            return True
+        return False
 
     def undo_last(self) -> Dict[str, Any]:
         if not self.undo_stack:
@@ -287,12 +379,25 @@ class AoH2AIAgent:
             try:
                 parsed = extract_json_object(raw_reply)
             except Exception as exc:
-                return AgentTurnResult(
-                    ok=False,
-                    summary="",
-                    inspected=inspected_labels,
-                    error=f"AI returned invalid JSON: {exc}\nRaw output: {raw_reply[:500]}",
+                if on_progress:
+                    on_progress("Repairing AI JSON response...")
+                repair_prompt = (
+                    "Your previous output was NOT valid raw JSON.\n"
+                    f"Parse error: {exc}\n"
+                    "Convert the intent below into ONLY one valid JSON object matching the schema "
+                    "(mode: 'inspect' | 'answer' | 'execute'), with no markdown or extra text:\n\n"
+                    f"{raw_reply[:2500]}"
                 )
+                try:
+                    raw_retry = self._call_agy(repair_prompt)
+                    parsed = extract_json_object(raw_retry)
+                except Exception as exc2:
+                    return AgentTurnResult(
+                        ok=False,
+                        summary="",
+                        inspected=inspected_labels,
+                        error=f"AI returned invalid JSON: {exc2}\nRaw output: {raw_reply[:500]}",
+                    )
 
             mode = parsed.get("mode", "")
             if mode == "inspect":

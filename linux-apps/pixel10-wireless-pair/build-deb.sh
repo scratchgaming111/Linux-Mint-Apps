@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG_NAME="pixel10-wireless-pair"
-VERSION="1.0.0"
+VERSION="1.0.1"
 ARCH="all"
 STAGE_DIR="$ROOT_DIR/build/pkg"
 DIST_DIR="$ROOT_DIR/dist"

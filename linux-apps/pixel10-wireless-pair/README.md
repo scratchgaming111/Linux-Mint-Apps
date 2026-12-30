@@ -15,7 +15,7 @@ A Linux `.deb` desktop app and CLI tool to pair **Google Pixel 10 only** over An
 ## Install
 
 ```bash
-sudo apt install ./dist/pixel10-wireless-pair_1.0.0_all.deb
+sudo apt install ./dist/pixel10-wireless-pair_1.0.1_all.deb
 ```
 
 ## Usage

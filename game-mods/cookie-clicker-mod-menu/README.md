@@ -1,32 +1,30 @@
-# Cookie Mod Menu v2.0 (Steam)
+# Cookie Mod Menu v3.0 (Steam)
 
-An upgraded, Cookie Clicker-styled in-game Mod Menu for the Steam version of **Cookie Clicker** (`v2.053`).
+An upgraded **TokyoNight-Sapphire** dark-themed in-game Mod Menu for the Steam version of **Cookie Clicker** (`v2.053`).
 
-## What's New in v2.0
+## What's New in v3.0
 
-- **Live HUD Strip & Panel Controls**: Shows live Cookies, CpS, Sugar Lumps, Heavenly Chips, **Next Golden Cookie countdown**, and active buff count; includes **Minimize (`_`)**, **Opacity slider (`55%`–`100%`)**, and **Compact Mode**.
-- **Global Search Bar**: Search across all 6 tabs at once to jump straight to any toggle, spawner, or tool.
-- **Minigames & FtHoF Predictor**:
-  - Live **Force the Hand of Fate** next 3 casts predictor (shows exact outcome + Success/Backfire odds), plus *Cast Free FtHoF* & *No Backfire* options.
-  - **Garden**: *Force Tick*, *Harvest All Mature*, *Toggle Freeze*, *Reset Soil Cooldown*, *Unlock All Seeds*, and *Fill Empty Plot (Free)* with any plant.
-  - **Stock Market**: *Auto-Trade Stock Market* toggle (buys low, sells high), *Max Brokers*, *Max Office Level*, *Force Market Tick*, and *+$1M Stock Profit*.
-  - **Pantheon**: *Refill Swaps*.
-- **Expanded Automation & Buffs**:
-  - *Auto-Pop Cookie Storm Drops*, *Pop Only When Ring Is Full* for wrinklers, and *Auto-Harvest Mature Garden*.
-  - **Active Buffs Monitor**: View remaining seconds on every active buff, extend (`+60s`), or dismiss (`x`) individually.
-  - **Sugar Lump Type Selector**: Switch the current growing lump between Normal, Bifurcated, Golden, Meaty, and Caramelized.
-- **World & Unlocks**:
-  - **Dragon Auras (No Sacrifice)** slot 1 & 2 selectors, *Eternal Seasons* toggle, per-building or all-buildings `+10` / `+100` / `Lvl +1` / `Lvl 10`.
-  - *Toggle 'Cheated cookies taste awful'* achievement, plus *Export Save* / *Import Save* shortcuts.
+- **TokyoNight-Sapphire Dark Theme**: Crisp dark surfaces (`#161822` / `#1e2230`) with `#7dcfff` accents, translucent status badges, and resize-clamped draggable panel.
+- **Expanded Live HUD Strip**: Cookies, CpS, Sugar Lumps, Heavenly Chips, Next Golden Cookie timer, Active Buffs count, **Magic (`cur/max`)**, **Wrinklers (`active/max` + stored cookies)**, and a live **Combo Ready** indicator.
+- **Smart Auto-Trading & Live Stock Market Table**: Mode-aware trader reads real-time stock trends (*Stable*, *Slow Rise*, *Slow Fall*, *Fast Rise*, *Fast Fall*, *Chaotic*)—avoids buying during Fast Fall and sells on peaks or reversals—plus a live portfolio table with 1-click **Buy** / **Sell** per stock.
+- **5-Cast Season-Aware FtHoF Predictor & Auto-Cast**: Shows both **Off-Season** and **On-Season (Easter/Valentine's)** outcomes for the next 5 casts, current Golden Cookie backfire penalty, and optional **Auto-Cast FtHoF (Good Outcomes Only)**.
+- **Combo Launcher**: 1-click **Frenzy + Building Special + Click Frenzy** and **Mega God Combo** launchers in **Spawners & Buffs**.
+- **Garden Upgrades**: Live plot/mature/freeze status bar, **Soil Selector**, **Auto-Freeze When Mature**, and improved mature-only wrinkler ring check.
+- **Smart Number Parser & Bank Reserve**: Enter values like `1.5Qa`, `250B`, `12T`, `2e18`, or `500,000`; keep a configurable **CpS Bank Reserve** (e.g., 120s/6000s for Lucky) when Auto-Buying.
+- **Presets, Config Export/Import, Key Capture & Activity Log**: 1-click *Idle Chill*, *Combo Hunter*, and *Full Auto* presets, JSON config export/import, press-any-key hotkey capture, `Esc`-clears-search-first, and a rolling **Activity Log**.
 
 ## Installation
-
-Run the installer script to copy the mod into Steam Cookie Clicker's `mods/local/cookieModMenu/` directory:
 
 ```bash
 ./install.sh
 ```
 
-Then launch **Cookie Clicker** on Steam and click **Mod Menu** (top-left) or press **`F8`** (`Esc` closes).
+To uninstall:
+
+```bash
+./install.sh --uninstall
+```
+
+Launch **Cookie Clicker** on Steam and click **Mod Menu** (top-left) or press **`F8`** (`Esc` clears search or closes).
 
 > **Note on Steam Achievements:** Like other gameplay-altering Steam mods, `AllowSteamAchievs` is not enabled in `info.txt`, so Steam achievements are paused while this mod is active.

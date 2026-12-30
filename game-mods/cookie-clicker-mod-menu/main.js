@@ -2,7 +2,7 @@ Game.registerMod("cookie mod menu", {
 	init: function () {
 		const MOD = this;
 
-		MOD.version = "2.0";
+		MOD.version = "3.0";
 		MOD.defaults = {
 			autoClick: false,
 			autoClickCps: 25,
@@ -15,15 +15,19 @@ Game.registerMod("cookie mod menu", {
 			keepShinyWrinklers: true,
 			wrinklerOnlyWhenFull: false,
 			autoHarvestGarden: false,
+			autoFreezeGardenMature: false,
 			autoStockTrader: false,
+			smartStockMode: true,
+			autoFthofGood: false,
 			autoBuyUpgrades: false,
 			autoBuyTechUpgrades: false,
 			autoBuyBuildings: false,
 			autoBuyMode: "best", // "cheapest" | "best"
+			bankReserveSecs: 0,
 			cpsMult: 1,
 			clickMult: 1,
 			hotkey: "F8",
-			opacity: 95,
+			opacity: 96,
 			compactMode: false,
 			minimized: false,
 			posX: null,
@@ -33,9 +37,11 @@ Game.registerMod("cookie mod menu", {
 
 		MOD.state = Object.assign({}, MOD.defaults);
 		MOD.isOpen = false;
+		MOD.capturingKey = false;
 		MOD.searchQuery = "";
 		MOD.autoClickTimer = null;
 		MOD.logicTickCounter = 0;
+		MOD.activityLog = [];
 
 		MOD.injectStyles();
 		MOD.createToggleButton();
@@ -112,9 +118,11 @@ Game.registerMod("cookie mod menu", {
 					} else if (!isStormDrop && MOD.state.autoGolden) {
 						if (MOD.state.skipWrath && s.wrath) continue;
 						s.pop();
+						MOD.logEvent("Popped Golden Cookie");
 					}
 				} else if (s.type === "reindeer" && MOD.state.autoReindeer) {
 					s.pop();
+					MOD.logEvent("Popped Reindeer");
 				}
 			}
 		}
@@ -123,32 +131,78 @@ Game.registerMod("cookie mod menu", {
 		if (MOD.state.autoFortune && MOD.logicTickCounter % 15 === 0) {
 			if (Game.TickerEffect && Game.TickerEffect.type === "fortune" && Game.tickerL) {
 				Game.tickerL.click();
+				MOD.logEvent("Clicked Fortune ticker");
 			}
 		}
 
-		// Auto-Wrinkler (every 30 ticks / 1s)
+		// Auto-Wrinkler (every 30 ticks / 1s) — waits for all slots to reach mature phase when wrinklerOnlyWhenFull is ON
 		if (MOD.state.autoWrinkler && MOD.logicTickCounter % 30 === 0) {
-			let activeCount = 0;
+			let matureCount = 0;
+			let eligibleCount = 0;
 			for (let i = 0; i < Game.wrinklers.length; i++) {
-				if (Game.wrinklers[i].phase > 0) activeCount++;
+				const w = Game.wrinklers[i];
+				if (w.phase === 2 && w.hp > 0) {
+					matureCount++;
+					if (!(MOD.state.keepShinyWrinklers && w.type === 1)) eligibleCount++;
+				}
 			}
 			const maxW = Game.getWrinklersMax();
-			if (!MOD.state.wrinklerOnlyWhenFull || activeCount >= maxW) {
+			if (eligibleCount > 0 && (!MOD.state.wrinklerOnlyWhenFull || matureCount >= maxW)) {
+				let popped = 0;
 				for (let i = 0; i < Game.wrinklers.length; i++) {
 					const w = Game.wrinklers[i];
 					if (w.phase === 2 && w.hp > 0) {
 						if (MOD.state.keepShinyWrinklers && w.type === 1) continue;
 						w.hp = 0;
+						popped++;
 					}
 				}
+				if (popped > 0) MOD.logEvent(`Popped ${popped} wrinkler(s)`);
 			}
 		}
 
 		// Auto-Harvest Mature Garden Plants (every 60 ticks / 2s)
-		if (MOD.state.autoHarvestGarden && MOD.logicTickCounter % 60 === 0) {
+		if ((MOD.state.autoHarvestGarden || MOD.state.autoFreezeGardenMature) && MOD.logicTickCounter % 60 === 0) {
 			const farm = Game.Objects["Farm"];
 			if (farm && farm.minigameLoaded && farm.minigame) {
-				farm.minigame.harvestAll(0, 1, 1);
+				const M = farm.minigame;
+				if (MOD.state.autoFreezeGardenMature && !M.freeze) {
+					let maturePlants = 0;
+					for (let y = 0; y < 6; y++) {
+						for (let x = 0; x < 6; x++) {
+							const tile = M.plot[y][x];
+							if (tile[0] >= 1) {
+								const plant = M.plantsById[tile[0] - 1];
+								if (plant && !plant.immortal && tile[1] >= plant.mature) maturePlants++;
+							}
+						}
+					}
+					if (maturePlants > 0) {
+						M.freeze = 1;
+						M.toCompute = true;
+						MOD.logEvent(`Auto-froze Garden (${maturePlants} mature)`);
+					}
+				}
+				if (MOD.state.autoHarvestGarden && !MOD.state.autoFreezeGardenMature) {
+					M.harvestAll(0, 1, 1);
+				}
+			}
+		}
+
+		// Auto-Cast FtHoF when magic is full & next cast is a high-value combo outcome (every 60 ticks / 2s)
+		if (MOD.state.autoFthofGood && MOD.logicTickCounter % 60 === 0) {
+			const wiz = Game.Objects["Wizard tower"];
+			if (wiz && wiz.minigameLoaded && wiz.minigame) {
+				const M = wiz.minigame;
+				const spell = M.spells["hand of fate"];
+				const cost = M.getSpellCost(spell);
+				if (M.magic >= M.magicM && M.magic >= cost) {
+					const pred = MOD.predictFthofAt(M.spellsCastTotal);
+					if (pred && (!pred.backfire && ["Click Frenzy", "Building Special", "Free Sugar Lump"].indexOf(pred.result) >= 0 || (pred.backfire && pred.result === "Elder Frenzy"))) {
+						M.castSpell(spell);
+						MOD.logEvent(`Auto-cast FtHoF -> ${pred.result}`);
+					}
+				}
 			}
 		}
 
@@ -161,11 +215,29 @@ Game.registerMod("cookie mod menu", {
 					const g = M.goodsById[i];
 					if (!g || !g.active) continue;
 					const restingVal = M.getRestingVal(i);
-					if (g.val <= Math.max(8, restingVal * 0.35)) {
-						const maxStock = M.getGoodMaxStock(g);
-						if (g.stock < maxStock) M.buyGood(i, maxStock - g.stock);
-					} else if (g.val >= Math.max(45, restingVal * 1.45) && g.stock > 0) {
-						M.sellGood(i, g.stock);
+					const maxStock = M.getGoodMaxStock(g);
+					let shouldBuy = false;
+					let shouldSell = false;
+					if (MOD.state.smartStockMode) {
+						// Modes: 0=Stable, 1=Slow Rise, 2=Slow Fall, 3=Fast Rise, 4=Fast Fall, 5=Chaotic
+						const cheapThreshold = Math.max(8, restingVal * 0.45);
+						const highThreshold = Math.max(40, restingVal * 1.35);
+						const avoidBuy = g.mode === 4 && g.val > 6;
+						if (g.val <= cheapThreshold && !avoidBuy && (g.mode === 1 || g.mode === 3 || g.mode === 0 || g.val <= 5)) {
+							shouldBuy = true;
+						} else if (g.stock > 0 && ((g.val >= highThreshold && (g.mode === 2 || g.mode === 4 || g.d < -0.15)) || g.val >= restingVal * 1.85)) {
+							shouldSell = true;
+						}
+					} else {
+						shouldBuy = g.val <= Math.max(8, restingVal * 0.35);
+						shouldSell = g.val >= Math.max(45, restingVal * 1.45);
+					}
+					if (shouldBuy && g.stock < maxStock) {
+						const qty = maxStock - g.stock;
+						if (M.buyGood(i, qty)) MOD.logEvent(`Bought ${qty} ${g.symbol} @ $${g.val.toFixed(1)}`);
+					} else if (shouldSell && g.stock > 0) {
+						const qty = g.stock;
+						if (M.sellGood(i, qty)) MOD.logEvent(`Sold ${qty} ${g.symbol} @ $${g.val.toFixed(1)}`);
 					}
 				}
 			}
@@ -173,6 +245,7 @@ Game.registerMod("cookie mod menu", {
 
 		// Auto-Buy Upgrades (every 15 ticks / 0.5s)
 		if (MOD.state.autoBuyUpgrades && MOD.logicTickCounter % 15 === 0) {
+			const reserve = MOD.getBankReserve();
 			for (let i = 0; i < Game.UpgradesInStore.length; i++) {
 				const upg = Game.UpgradesInStore[i];
 				if (!upg) continue;
@@ -180,8 +253,9 @@ Game.registerMod("cookie mod menu", {
 				if (!MOD.state.autoBuyTechUpgrades && upg.pool === "tech") continue;
 				if (upg.isVaulted && upg.isVaulted()) continue;
 				if (upg.name === "Chocolate egg") continue;
-				if (upg.canBuy()) {
+				if (upg.canBuy() && Game.cookies - upg.getPrice() >= reserve) {
 					upg.buy(1);
+					MOD.logEvent(`Bought upgrade: ${upg.dname || upg.name}`);
 					break;
 				}
 			}
@@ -195,22 +269,59 @@ Game.registerMod("cookie mod menu", {
 		// Live HUD & dynamic tab refresh while open (every 15 ticks)
 		if (MOD.isOpen && !MOD.state.minimized && MOD.logicTickCounter % 15 === 0) {
 			MOD.updateLiveStats();
-			if (MOD.state.activeTab === "spawners" && !MOD.searchQuery) {
-				MOD.refreshActiveBuffsList();
-			} else if (MOD.state.activeTab === "minigames" && !MOD.searchQuery) {
-				MOD.refreshFthofBox();
+			if (!MOD.searchQuery) {
+				if (MOD.state.activeTab === "spawners") MOD.refreshActiveBuffsList();
+				else if (MOD.state.activeTab === "minigames") {
+					MOD.refreshFthofBox();
+					MOD.refreshMarketBox();
+					MOD.refreshGardenStatus();
+				} else if (MOD.state.activeTab === "automation") {
+					MOD.refreshActivityLog();
+				}
 			}
 		}
+	},
+
+	getBankReserve: function () {
+		const secs = Math.max(0, parseFloat(this.state.bankReserveSecs) || 0);
+		return secs > 0 ? Math.max(0, Game.cookiesPs * secs) : 0;
+	},
+
+	logEvent: function (msg) {
+		const now = new Date();
+		const ts = now.toTimeString().slice(0, 8);
+		this.activityLog.unshift(`[${ts}] ${msg}`);
+		if (this.activityLog.length > 25) this.activityLog.length = 25;
+	},
+
+	parseSmartNumber: function (raw) {
+		if (raw === null || raw === undefined) return NaN;
+		const cleaned = String(raw).trim().replace(/,/g, "").replace(/\s+/g, "");
+		if (!cleaned) return NaN;
+		const suffixMap = {
+			k: 1e3, m: 1e6, b: 1e9, t: 1e12,
+			qa: 1e15, qi: 1e18, sx: 1e21, sp: 1e24,
+			oc: 1e27, no: 1e30, dc: 1e33, ud: 1e36, dd: 1e39
+		};
+		const match = cleaned.match(/^([+-]?\d*\.?\d+(?:e[+-]?\d+)?)([a-z]{1,2})?$/i);
+		if (!match) return parseFloat(cleaned);
+		const num = parseFloat(match[1]);
+		if (isNaN(num) || !isFinite(num)) return NaN;
+		const suf = (match[2] || "").toLowerCase();
+		if (suf && suffixMap[suf]) return num * suffixMap[suf];
+		if (suf) return NaN;
+		return num;
 	},
 
 	autoBuyBestBuilding: function () {
 		let candidate = null;
 		let bestScore = -1;
+		const reserve = this.getBankReserve();
 
 		for (let i = 0; i < Game.ObjectsById.length; i++) {
 			const obj = Game.ObjectsById[i];
 			const price = obj.getPrice();
-			if (price > Game.cookies) continue;
+			if (price > Game.cookies || (Game.cookies - price) < reserve) continue;
 
 			if (this.state.autoBuyMode === "cheapest") {
 				if (!candidate || price < bestScore) {
@@ -218,8 +329,9 @@ Game.registerMod("cookie mod menu", {
 					bestScore = price;
 				}
 			} else {
-				const cpsGain = obj.storedCps || obj.baseCps || 1;
-				const score = cpsGain / Math.max(price, 1);
+				const rawCps = obj.amount > 0 ? obj.storedCps : (obj.baseCps || 1);
+				const effCps = Math.max(0.1, rawCps * (Game.globalCpsMult || 1));
+				const score = effCps / Math.max(price, 1);
 				if (score > bestScore) {
 					bestScore = score;
 					candidate = obj;
@@ -232,6 +344,7 @@ Game.registerMod("cookie mod menu", {
 			Game.buyMode = 1;
 			candidate.buy(1);
 			Game.buyMode = prevBuyMode;
+			this.logEvent(`Bought ${candidate.dname || candidate.name} (#${candidate.amount})`);
 		}
 	},
 
@@ -261,7 +374,9 @@ Game.registerMod("cookie mod menu", {
 			s.autoFortune ||
 			s.autoWrinkler ||
 			s.autoHarvestGarden ||
+			s.autoFreezeGardenMature ||
 			s.autoStockTrader ||
+			s.autoFthofGood ||
 			s.autoBuyUpgrades ||
 			s.autoBuyBuildings ||
 			s.cpsMult !== 1 ||
@@ -276,7 +391,7 @@ Game.registerMod("cookie mod menu", {
 		else btn.classList.remove("cmm-active");
 	},
 
-	predictFthofAt: function (spellsCastTotal, forceFail) {
+	predictFthofAt: function (spellsCastTotal, forceFail, overrideSeason) {
 		const wiz = Game.Objects["Wizard tower"];
 		if (!wiz || !wiz.minigameLoaded || !wiz.minigame) return null;
 		const M = wiz.minigame;
@@ -288,7 +403,8 @@ Game.registerMod("cookie mod menu", {
 		const willBackfire = typeof forceFail === "boolean" ? forceFail : !(roll < 1 - failChance);
 
 		// Match Game.shimmer('golden', ...) initFunc RNG consumption
-		if (Game.season === "valentines" || Game.season === "easter") {
+		const activeSeason = typeof overrideSeason === "string" ? overrideSeason : Game.season;
+		if (activeSeason === "valentines" || activeSeason === "easter") {
 			Math.random();
 		}
 		Math.random(); // x
@@ -354,13 +470,18 @@ Game.registerMod("cookie mod menu", {
 				position: fixed;
 				top: 52px;
 				left: 52px;
-				width: 600px;
+				width: 660px;
 				max-width: calc(100vw - 24px);
 				max-height: calc(100vh - 24px);
 				z-index: 1000000005;
 				flex-direction: column;
 				overflow: hidden;
-				box-shadow: 0 14px 40px rgba(0,0,0,0.9), 0 0 0 1px rgba(255,255,255,0.12) inset;
+				background: #161822;
+				color: #e2e8f0;
+				border: 1px solid #2d3348;
+				border-radius: 8px;
+				box-shadow: 0 18px 46px rgba(0,0,0,0.85), 0 0 0 1px rgba(125,207,255,0.12) inset;
+				font-family: "Inter", "Segoe UI", "DejaVu Sans", sans-serif;
 			}
 			#cmmPanel.cmm-open {
 				display: flex;
@@ -382,8 +503,8 @@ Game.registerMod("cookie mod menu", {
 				align-items: center;
 				justify-content: space-between;
 				padding: 9px 12px;
-				background: rgba(0,0,0,0.7);
-				border-bottom: 1px solid rgba(255,255,255,0.15);
+				background: #12141c;
+				border-bottom: 1px solid #2d3348;
 				cursor: move;
 				user-select: none;
 			}
@@ -392,13 +513,16 @@ Game.registerMod("cookie mod menu", {
 				align-items: center;
 				gap: 8px;
 				font-size: 16px;
-				color: #fff;
+				color: #f8fafc;
 				text-shadow: 0 1px 3px #000;
 			}
 			#cmmHeaderSub {
 				font-size: 11px;
-				color: #ece2b6;
-				opacity: 0.85;
+				color: #7dcfff;
+				font-weight: bold;
+				background: #172a45;
+				padding: 1px 6px;
+				border-radius: 8px;
 			}
 			#cmmHeaderActions {
 				display: flex;
@@ -414,78 +538,90 @@ Game.registerMod("cookie mod menu", {
 			#cmmStatsBar {
 				display: flex;
 				flex-wrap: wrap;
-				gap: 10px 14px;
-				padding: 6px 12px;
+				gap: 6px 12px;
+				padding: 7px 12px;
 				font-size: 11px;
-				color: #ccc;
-				background: rgba(0,0,0,0.45);
-				border-bottom: 1px solid rgba(255,255,255,0.08);
+				color: #94a3b8;
+				background: #1e2230;
+				border-bottom: 1px solid #2d3348;
 			}
 			#cmmStatsBar b {
-				color: #fff;
+				color: #f8fafc;
 			}
 			#cmmStatsBar .cmm-gc-ready {
-				color: #ffde59;
+				color: #fbbf24;
+			}
+			#cmmStatsBar .cmm-combo-hot {
+				color: #4ade80;
+				background: #14332a;
+				padding: 0 5px;
+				border-radius: 4px;
 			}
 			#cmmTabs {
 				display: flex;
 				flex-wrap: wrap;
 				gap: 4px;
 				padding: 7px 12px 5px 12px;
-				background: rgba(0,0,0,0.35);
-				border-bottom: 1px solid rgba(255,255,255,0.1);
+				background: #12141c;
+				border-bottom: 1px solid #2d3348;
 			}
 			.cmm-tab {
-				padding: 4px 9px;
+				padding: 4px 10px;
 				font-size: 11.5px;
 				cursor: pointer;
-				border: 1px solid rgba(255,255,255,0.2);
-				background: rgba(0,0,0,0.5);
-				color: #bbb;
-				border-radius: 3px;
+				border: 1px solid #2d3348;
+				background: #161822;
+				color: #94a3b8;
+				border-radius: 5px;
 				user-select: none;
 			}
 			.cmm-tab:hover {
-				color: #fff;
-				border-color: rgba(255,255,255,0.5);
+				color: #f8fafc;
+				border-color: #7aa2f7;
 			}
 			.cmm-tab.cmm-tab-active {
-				color: #fff;
-				border-color: #ece2b6;
-				background: rgba(135,85,38,0.5);
-				box-shadow: 0 0 6px rgba(236,226,182,0.25) inset;
+				color: #7dcfff;
+				border-color: #7dcfff;
+				background: #172a45;
+				font-weight: bold;
 			}
 			#cmmSearchBar {
 				display: flex;
 				align-items: center;
 				gap: 6px;
 				padding: 5px 12px;
-				background: rgba(0,0,0,0.3);
-				border-bottom: 1px solid rgba(255,255,255,0.1);
+				background: #141722;
+				border-bottom: 1px solid #2d3348;
 			}
 			#cmmSearchInput {
 				flex: 1;
-				background: rgba(0,0,0,0.65);
-				color: #fff;
-				border: 1px solid rgba(135,85,38,0.8);
-				border-radius: 3px;
+				background: #12141c;
+				color: #e2e8f0;
+				border: 1px solid #333b54;
+				border-radius: 5px;
 				padding: 4px 8px;
 				font-size: 11.5px;
+			}
+			#cmmSearchInput:focus {
+				outline: none;
+				border-color: #7dcfff;
 			}
 			#cmmBody {
 				padding: 10px 14px 14px 14px;
 				overflow-y: auto;
-				max-height: 490px;
+				max-height: 510px;
 				font-size: 12px;
 				line-height: 1.45;
 			}
 			.cmm-section-title {
-				font-family: 'Merriweather', Georgia, serif;
-				font-size: 13.5px;
-				color: #ece2b6;
+				font-size: 12.5px;
+				font-weight: bold;
+				color: #7aa2f7;
+				text-transform: uppercase;
+				letter-spacing: 0.04em;
 				margin: 12px 0 6px 0;
 				padding-bottom: 3px;
-				border-bottom: 1px solid rgba(255,255,255,0.12);
+				border-bottom: 1px solid #2d3348;
 			}
 			.cmm-section-title:first-child {
 				margin-top: 0;
@@ -496,18 +632,18 @@ Game.registerMod("cookie mod menu", {
 				justify-content: space-between;
 				gap: 10px;
 				padding: 5px 0;
-				border-bottom: 1px dashed rgba(255,255,255,0.07);
+				border-bottom: 1px dashed #2d3348;
 			}
 			.cmm-row-info {
 				flex: 1;
 				min-width: 0;
 			}
 			.cmm-row-label {
-				color: #eee;
-				font-weight: bold;
+				color: #e2e8f0;
+				font-weight: 600;
 			}
 			.cmm-row-desc {
-				color: #999;
+				color: #94a3b8;
 				font-size: 11px;
 			}
 			.cmm-btn-grid {
@@ -524,22 +660,22 @@ Game.registerMod("cookie mod menu", {
 				margin: 6px 0;
 			}
 			.cmm-input {
-				background: rgba(0,0,0,0.65);
-				color: #fff;
-				border: 1px solid #875526;
-				border-radius: 3px;
+				background: #141722;
+				color: #e2e8f0;
+				border: 1px solid #333b54;
+				border-radius: 5px;
 				padding: 4px 8px;
 				font-size: 12px;
-				width: 145px;
+				width: 170px;
 			}
 			.cmm-select {
-				background: #111;
-				color: #eee;
-				border: 1px solid #875526;
-				border-radius: 3px;
+				background: #141722;
+				color: #e2e8f0;
+				border: 1px solid #333b54;
+				border-radius: 5px;
 				padding: 4px 6px;
 				font-size: 12px;
-				max-width: 210px;
+				max-width: 220px;
 			}
 			.cmm-slider-wrap {
 				display: flex;
@@ -549,20 +685,47 @@ Game.registerMod("cookie mod menu", {
 			}
 			.cmm-slider-wrap input[type="range"] {
 				width: 115px;
+				accent-color: #7dcfff;
 			}
 			.cmm-pill {
 				display: inline-block;
 				min-width: 44px;
 				text-align: right;
-				color: #ece2b6;
+				color: #7dcfff;
 				font-weight: bold;
 			}
 			.cmm-box {
-				background: rgba(0,0,0,0.35);
-				border: 1px solid rgba(255,255,255,0.1);
-				border-radius: 4px;
+				background: #1e2230;
+				border: 1px solid #2d3348;
+				border-radius: 6px;
 				padding: 8px 10px;
 				margin: 6px 0;
+			}
+			.cmm-market-table {
+				width: 100%;
+				border-collapse: collapse;
+				font-size: 11px;
+			}
+			.cmm-market-table th {
+				text-align: left;
+				color: #94a3b8;
+				border-bottom: 1px solid #2d3348;
+				padding: 3px 4px;
+			}
+			.cmm-market-table td {
+				padding: 3px 4px;
+				border-bottom: 1px dashed #2d3348;
+			}
+			.cmm-mode-up { color: #4ade80; }
+			.cmm-mode-down { color: #fb7185; }
+			.cmm-mode-flat { color: #94a3b8; }
+			.cmm-mode-chaos { color: #fbbf24; }
+			.cmm-log-box {
+				max-height: 110px;
+				overflow-y: auto;
+				font-family: monospace;
+				font-size: 10.5px;
+				color: #94a3b8;
 			}
 			.cmm-buff-item {
 				display: flex;
@@ -570,7 +733,7 @@ Game.registerMod("cookie mod menu", {
 				justify-content: space-between;
 				gap: 8px;
 				padding: 3px 0;
-				border-bottom: 1px dashed rgba(255,255,255,0.08);
+				border-bottom: 1px dashed #2d3348;
 				font-size: 11.5px;
 			}
 			.cmm-buff-item:last-child {
@@ -580,11 +743,31 @@ Game.registerMod("cookie mod menu", {
 				margin: 0;
 				cursor: pointer;
 				user-select: none;
+				background: #1e2230;
+				color: #e2e8f0;
+				border: 1px solid #333b54;
+				border-radius: 5px;
+				padding: 3px 8px;
+				text-decoration: none;
+			}
+			#cmmPanel a.option:hover {
+				border-color: #7dcfff;
+				color: #f8fafc;
+			}
+			#cmmPanel a.option.neato {
+				background: #172a45;
+				border-color: #7aa2f7;
+				color: #7dcfff;
+			}
+			#cmmPanel a.option.warning {
+				background: #3a1922;
+				border-color: #881337;
+				color: #fb7185;
 			}
 			#cmmPanel a.option.cmm-on {
-				border-color: #6f6;
-				color: #8f8;
-				background: rgba(0, 80, 20, 0.45);
+				border-color: #4ade80;
+				color: #4ade80;
+				background: #14332a;
 			}
 		`;
 		document.head.appendChild(style);
@@ -719,13 +902,47 @@ Game.registerMod("cookie mod menu", {
 		AddEvent(window, "mouseup", function () {
 			dragging = false;
 		});
+
+		AddEvent(window, "resize", function () {
+			if (!panel) return;
+			const rect = panel.getBoundingClientRect();
+			const maxX = Math.max(8, window.innerWidth - panel.offsetWidth);
+			const maxY = Math.max(8, window.innerHeight - 60);
+			if (rect.left > maxX) panel.style.left = maxX + "px";
+			if (rect.top > maxY) panel.style.top = maxY + "px";
+		});
 	},
 
 	bindGlobalKeys: function () {
 		const MOD = this;
 		AddEvent(window, "keydown", function (e) {
+			if (MOD.capturingKey) {
+				e.preventDefault();
+				e.stopPropagation();
+				MOD.capturingKey = false;
+				if (e.key && e.key !== "Escape") {
+					MOD.state.hotkey = e.key;
+					const tbtn = l("cmmToggleBtn");
+					if (tbtn) tbtn.title = `Toggle Cookie Mod Menu (${MOD.state.hotkey})`;
+					MOD.logEvent(`Rebound hotkey to ${e.key}`);
+				}
+				if (MOD.isOpen) MOD.renderTab();
+				return;
+			}
 			const tag = document.activeElement ? document.activeElement.tagName : "";
-			if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+			if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+				if (e.key === "Escape" && MOD.isOpen) {
+					if (MOD.searchQuery) {
+						MOD.searchQuery = "";
+						const inp = l("cmmSearchInput");
+						if (inp) inp.value = "";
+						MOD.renderTab();
+					} else {
+						MOD.togglePanel(false);
+					}
+				}
+				return;
+			}
 
 			if (e.key && e.key.toLowerCase() === MOD.state.hotkey.toLowerCase()) {
 				if (MOD.state.hotkey.length === 1 && Game.promptOn) return;
@@ -733,8 +950,15 @@ Game.registerMod("cookie mod menu", {
 				PlaySound("snd/tick.mp3");
 				MOD.togglePanel();
 			} else if (e.key === "Escape" && MOD.isOpen) {
-				PlaySound("snd/tickOff.mp3");
-				MOD.togglePanel(false);
+				if (MOD.searchQuery) {
+					MOD.searchQuery = "";
+					const inp = l("cmmSearchInput");
+					if (inp) inp.value = "";
+					MOD.renderTab();
+				} else {
+					PlaySound("snd/tickOff.mp3");
+					MOD.togglePanel(false);
+				}
 			}
 		});
 	},
@@ -800,13 +1024,32 @@ Game.registerMod("cookie mod menu", {
 			}
 		}
 		const buffsCount = Object.keys(Game.buffs || {}).length;
+		const wiz = Game.Objects["Wizard tower"];
+		let magicStr = "Locked";
+		if (wiz && wiz.minigameLoaded && wiz.minigame) {
+			magicStr = `<b>${Math.floor(wiz.minigame.magic)}/${wiz.minigame.magicM}</b>`;
+		}
+		let activeW = 0;
+		let storedW = 0;
+		for (let i = 0; i < Game.wrinklers.length; i++) {
+			const w = Game.wrinklers[i];
+			if (w.phase > 0) {
+				activeW++;
+				storedW += w.sucked * (w.type === 1 ? 3.3 : 1.1);
+			}
+		}
+		const maxW = Game.getWrinklersMax();
+		const hasCombo = Game.hasBuff("Frenzy") && (Game.hasBuff("Click frenzy") || Game.hasBuff("Dragonflight") || Game.hasBuff("Elder frenzy"));
 		bar.innerHTML = `
 			<span>Cookies: <b>${Beautify(Game.cookies)}</b></span>
 			<span>CpS: <b>${Beautify(Game.cookiesPs * (1 - Game.cpsSucked), 1)}</b></span>
 			<span>Lumps: <b>${lumps}</b></span>
 			<span>HC: <b>${hc}</b></span>
 			<span>Next GC: ${gcStr}</span>
+			<span>Magic: ${magicStr}</span>
+			<span>Wrinklers: <b>${activeW}/${maxW}</b>${storedW > 0 ? ` (${Beautify(storedW)})` : ""}</span>
 			<span>Buffs: <b>${buffsCount}</b></span>
+			${hasCombo ? '<span class="cmm-combo-hot"><b>COMBO ACTIVE</b></span>' : ""}
 		`;
 	},
 
@@ -1000,9 +1243,12 @@ Game.registerMod("cookie mod menu", {
 		this.addToggleRow(body, "Preserve Shiny Wrinklers", "Do not auto-pop rare shiny wrinklers.", "keepShinyWrinklers");
 		this.addToggleRow(body, "Pop Only When Ring Is Full", "Wait until all wrinkler slots are filled before popping.", "wrinklerOnlyWhenFull");
 		this.addToggleRow(body, "Auto-Harvest Mature Garden", "Automatically harvests mature non-immortal Garden plants.", "autoHarvestGarden");
-		this.addToggleRow(body, "Auto-Trade Stock Market", "Buys stocks when cheap (<=35% resting) and sells high (>=145%).", "autoStockTrader");
+		this.addToggleRow(body, "Auto-Freeze Garden on Mature", "Automatically freezes the Garden once any non-immortal plant matures (pauses auto-harvest).", "autoFreezeGardenMature");
+		this.addToggleRow(body, "Auto-Cast FtHoF (Good Outcomes)", "When magic is full, auto-casts Force the Hand of Fate if Click Frenzy, Elder Frenzy, Building Special, or Lump is next.", "autoFthofGood");
+		this.addToggleRow(body, "Auto-Trade Stock Market", "Automatically buys low and sells high on the Stock Market.", "autoStockTrader");
+		this.addToggleRow(body, "Smart Mode-Aware Trading", "Reads live stock trend modes (Stable/Rise/Fall/Chaotic) to avoid Fast Fall crashes and maximize peaks.", "smartStockMode");
 
-		this.addSectionTitle(body, "Purchasing");
+		this.addSectionTitle(body, "Purchasing & Bank Reserve");
 		this.addToggleRow(body, "Auto-Buy Upgrades", "Buys affordable non-toggle, non-vaulted upgrades.", "autoBuyUpgrades");
 		this.addToggleRow(body, "Include Research/Tech Upgrades", "Allow Auto-Buy to purchase Bingo Center / Grandmapocalypse tech.", "autoBuyTechUpgrades");
 		this.addToggleRow(body, "Auto-Buy Buildings", "Automatically buys buildings when affordable.", "autoBuyBuildings");
@@ -1012,7 +1258,7 @@ Game.registerMod("cookie mod menu", {
 		modeRow.innerHTML = `
 			<div class="cmm-row-info">
 				<div class="cmm-row-label">Building Priority</div>
-				<div class="cmm-row-desc">Choose between best CpS per cookie or cheapest building.</div>
+				<div class="cmm-row-desc">Choose between best CpS per cookie (adjusted by global mult) or cheapest building.</div>
 			</div>
 			<select class="cmm-select">
 				<option value="best" ${MOD.state.autoBuyMode === "best" ? "selected" : ""}>Best CpS / Cost</option>
@@ -1023,6 +1269,49 @@ Game.registerMod("cookie mod menu", {
 		AddEvent(modeRow.querySelector("select"), "change", function (e) {
 			MOD.state.autoBuyMode = e.target.value;
 		});
+
+		const resRow = document.createElement("div");
+		resRow.className = "cmm-row";
+		resRow.innerHTML = `
+			<div class="cmm-row-info">
+				<div class="cmm-row-label">Bank Reserve (Auto-Buy Protection)</div>
+				<div class="cmm-row-desc">Never let Auto-Buy drop cookies below this many seconds of CpS (6000s protects max Lucky!).</div>
+			</div>
+			<select class="cmm-select">
+				${[
+					[0, "None (0s)"],
+					[120, "2 min CpS (120s)"],
+					[900, "15 min CpS (900s)"],
+					[6000, "Lucky Bank (6000s)"],
+					[42000, "Frenzy+Lucky (42000s)"]
+				].map(function (opt) {
+					return `<option value="${opt[0]}" ${Number(MOD.state.bankReserveSecs) === opt[0] ? "selected" : ""}>${opt[1]}</option>`;
+				}).join("")}
+			</select>
+		`;
+		body.appendChild(resRow);
+		AddEvent(resRow.querySelector("select"), "change", function (e) {
+			MOD.state.bankReserveSecs = parseInt(e.target.value, 10) || 0;
+		});
+
+		this.addSectionTitle(body, "Recent Activity Log");
+		const logBox = document.createElement("div");
+		logBox.id = "cmmActivityLogBox";
+		logBox.className = "cmm-box cmm-log-box";
+		body.appendChild(logBox);
+		this.refreshActivityLog(logBox);
+	},
+
+	refreshActivityLog: function (boxEl) {
+		const box = boxEl || l("cmmActivityLogBox");
+		if (!box) return;
+		if (this.activityLog.length === 0) {
+			box.textContent = "No automated actions logged yet.";
+			return;
+		}
+		box.innerHTML = this.activityLog.map(function (line) {
+			return `<div>${line}</div>`;
+		}).join("");
 	},
 
 	renderEconomyTab: function (body) {
@@ -1061,20 +1350,22 @@ Game.registerMod("cookie mod menu", {
 		const customInput = document.createElement("input");
 		customInput.className = "cmm-input";
 		customInput.type = "text";
-		customInput.placeholder = "e.g. 1e15 or 500000";
+		customInput.placeholder = "e.g. 1.5Qa, 500M, 1e18";
 		customRow.appendChild(customInput);
 		MOD.addActionButton(customRow, "Add Amount", function () {
-			const val = parseFloat(customInput.value);
+			const val = MOD.parseSmartNumber(customInput.value);
 			if (!isNaN(val) && isFinite(val) && val > 0) {
 				Game.Earn(val);
+				MOD.logEvent(`Added ${Beautify(val)} cookies`);
 				MOD.updateLiveStats();
 			}
 		}, "neato");
 		MOD.addActionButton(customRow, "Set Cookies", function () {
-			const val = parseFloat(customInput.value);
+			const val = MOD.parseSmartNumber(customInput.value);
 			if (!isNaN(val) && isFinite(val) && val >= 0) {
 				Game.cookies = val;
 				Game.cookiesEarned = Math.max(Game.cookiesEarned, val);
+				MOD.logEvent(`Set cookies to ${Beautify(val)}`);
 				MOD.updateLiveStats();
 			}
 		});
@@ -1245,6 +1536,34 @@ Game.registerMod("cookie mod menu", {
 		}, "neato");
 		body.appendChild(forcedRow);
 
+		this.addSectionTitle(body, "Combo Launchers");
+		const comboGrid = document.createElement("div");
+		comboGrid.className = "cmm-btn-grid";
+		const grantBestBuildingSpecial = function (secs) {
+			let best = Game.ObjectsById[0];
+			for (let i = 1; i < Game.ObjectsById.length; i++) {
+				if (Game.ObjectsById[i].amount > best.amount) best = Game.ObjectsById[i];
+			}
+			Game.gainBuff("building buff", secs, best.amount / 10 + 1, best.id);
+		};
+		MOD.addActionButton(comboGrid, "Classic Combo (Frenzy+BS+CF)", function () {
+			Game.gainBuff("frenzy", 77, 7);
+			grantBestBuildingSpecial(30);
+			Game.gainBuff("click frenzy", 26, 777);
+			MOD.logEvent("Launched Classic Combo");
+			MOD.refreshActiveBuffsList();
+		}, "neato");
+		MOD.addActionButton(comboGrid, "Mega God Combo", function () {
+			Game.gainBuff("frenzy", 77, 7);
+			Game.gainBuff("blood frenzy", 12, 666);
+			Game.gainBuff("dragonflight", 20, 1111);
+			Game.gainBuff("click frenzy", 26, 777);
+			grantBestBuildingSpecial(30);
+			MOD.logEvent("Launched Mega God Combo");
+			MOD.refreshActiveBuffsList();
+		}, "warning");
+		body.appendChild(comboGrid);
+
 		this.addSectionTitle(body, "Instant Buffs");
 		const buffGrid = document.createElement("div");
 		buffGrid.className = "cmm-btn-grid";
@@ -1398,6 +1717,12 @@ Game.registerMod("cookie mod menu", {
 		body.appendChild(grimGrid);
 
 		this.addSectionTitle(body, "Garden");
+		const gardenStatusBox = document.createElement("div");
+		gardenStatusBox.id = "cmmGardenStatusBox";
+		gardenStatusBox.className = "cmm-box";
+		body.appendChild(gardenStatusBox);
+		this.refreshGardenStatus(gardenStatusBox);
+
 		const gardenGrid = document.createElement("div");
 		gardenGrid.className = "cmm-btn-grid";
 		MOD.addActionButton(gardenGrid, "Force Tick", function () {
@@ -1487,9 +1812,25 @@ Game.registerMod("cookie mod menu", {
 			}
 			M.toRebuild = true;
 			M.toCompute = true;
+			MOD.refreshGardenStatus();
 			Game.Notify("Garden filled!", `Planted ${planted} tiles.`, [2, 20], 2);
 		}, "neato");
 		body.appendChild(gardenSeedRow);
+
+		const soilRow = document.createElement("div");
+		soilRow.className = "cmm-btn-grid";
+		if (farmObj && farmObj.minigameLoaded && farmObj.minigame && farmObj.minigame.soilsById) {
+			const M = farmObj.minigame;
+			M.soilsById.forEach(function (soil) {
+				MOD.addActionButton(soilRow, soil.name, function () {
+					M.soil = soil.id;
+					M.nextSoil = Date.now();
+					M.toCompute = true;
+					MOD.renderTab();
+				}, M.soil === soil.id ? "cmm-on" : "");
+			});
+			body.appendChild(soilRow);
+		}
 
 		this.addSectionTitle(body, "Stock Market & Pantheon");
 		const stockGrid = document.createElement("div");
@@ -1545,6 +1886,84 @@ Game.registerMod("cookie mod menu", {
 			}
 		});
 		body.appendChild(stockGrid);
+
+		const marketBox = document.createElement("div");
+		marketBox.id = "cmmMarketBox";
+		marketBox.className = "cmm-box";
+		body.appendChild(marketBox);
+		this.refreshMarketBox(marketBox);
+	},
+
+	refreshGardenStatus: function (boxEl) {
+		const box = boxEl || l("cmmGardenStatusBox");
+		if (!box) return;
+		const farm = Game.Objects["Farm"];
+		if (!farm || !farm.minigameLoaded || !farm.minigame) {
+			box.innerHTML = `<span class="cmm-row-desc">Garden not unlocked yet (level up Farms to level 1+).</span>`;
+			return;
+		}
+		const M = farm.minigame;
+		let unlocked = 0, planted = 0, mature = 0;
+		for (let y = 0; y < 6; y++) {
+			for (let x = 0; x < 6; x++) {
+				if (M.isTileUnlocked(x, y)) unlocked++;
+				const t = M.plot[y][x];
+				if (t[0] >= 1) {
+					planted++;
+					const pl = M.plantsById[t[0] - 1];
+					if (pl && t[1] >= pl.mature) mature++;
+				}
+			}
+		}
+		const soilObj = M.soilsById && M.soilsById[M.soil];
+		box.innerHTML = `Plots: <b>${planted}/${unlocked}</b> | Mature: <b>${mature}</b> | Soil: <b>${soilObj ? soilObj.name : "—"}</b> | State: <b>${M.freeze ? '<span style="color:#7dcfff;">FROZEN</span>' : '<span style="color:#4ade80;">GROWING</span>'}</b>`;
+	},
+
+	refreshMarketBox: function (boxEl) {
+		const MOD = this;
+		const box = boxEl || l("cmmMarketBox");
+		if (!box) return;
+		const bank = Game.Objects["Bank"];
+		if (!bank || !bank.minigameLoaded || !bank.minigame) {
+			box.innerHTML = `<span class="cmm-row-desc">Stock Market not unlocked yet (level up Banks to level 1+).</span>`;
+			return;
+		}
+		const M = bank.minigame;
+		const modeNames = [
+			["Stable", "cmm-mode-flat"],
+			["Slow Rise", "cmm-mode-up"],
+			["Slow Fall", "cmm-mode-down"],
+			["Fast Rise", "cmm-mode-up"],
+			["Fast Fall", "cmm-mode-down"],
+			["Chaotic", "cmm-mode-chaos"]
+		];
+		const table = document.createElement("table");
+		table.className = "cmm-market-table";
+		table.innerHTML = `<thead><tr><th>Stock</th><th>Price</th><th>Rest</th><th>Trend</th><th>Owned</th><th>Actions</th></tr></thead><tbody></tbody>`;
+		const tbody = table.querySelector("tbody");
+		for (let i = 0; i < M.goodsById.length; i++) {
+			const g = M.goodsById[i];
+			if (!g || !g.active) continue;
+			const rest = M.getRestingVal(i);
+			const maxS = M.getGoodMaxStock(g);
+			const mInfo = modeNames[g.mode] || ["?", "cmm-mode-flat"];
+			const tr = document.createElement("tr");
+			tr.innerHTML = `<td><b>${g.symbol}</b></td><td>$${g.val.toFixed(1)}</td><td>$${rest.toFixed(0)}</td><td class="${mInfo[1]}">${mInfo[0]}</td><td>${g.stock}/${maxS}</td><td class="cmm-mkt-acts"></td>`;
+			const acts = tr.querySelector(".cmm-mkt-acts");
+			acts.style.display = "flex";
+			acts.style.gap = "3px";
+			MOD.addActionButton(acts, "Buy", function () {
+				M.buyGood(i, maxS - g.stock);
+				MOD.refreshMarketBox();
+			}, "neato");
+			MOD.addActionButton(acts, "Sell", function () {
+				M.sellGood(i, g.stock);
+				MOD.refreshMarketBox();
+			}, "warning");
+			tbody.appendChild(tr);
+		}
+		box.innerHTML = `<div style="margin-bottom:4px;color:#7dcfff;font-size:11px;"><b>Live Portfolio</b> — All-time Profit: <b>$${Beautify(M.profit, 1)}</b></div>`;
+		box.appendChild(table);
 	},
 
 	refreshFthofBox: function (boxEl) {
@@ -1556,17 +1975,18 @@ Game.registerMod("cookie mod menu", {
 			return;
 		}
 		const M = wiz.minigame;
-		let html = `<div style="margin-bottom:4px;color:#ece2b6;"><b>Force the Hand of Fate — Next 3 Casts</b> (Total Casts: ${M.spellsCastTotal})</div>`;
-		for (let offset = 0; offset < 3; offset++) {
+		const gcCount = Game.shimmerTypes && Game.shimmerTypes["golden"] ? Game.shimmerTypes["golden"].n : 0;
+		const onSeasonNow = Game.season === "easter" || Game.season === "valentines";
+		let html = `<div style="margin-bottom:4px;color:#7dcfff;"><b>Force the Hand of Fate — Next 5 Casts</b> (Total: ${M.spellsCastTotal} | GC penalty: +${gcCount * 15}%)</div>`;
+		for (let offset = 0; offset < 5; offset++) {
 			const n = M.spellsCastTotal + offset;
 			const actual = this.predictFthofAt(n);
-			const winAlt = this.predictFthofAt(n, false);
-			const failAlt = this.predictFthofAt(n, true);
-			const statusColor = actual.backfire ? "#f77" : "#7f7";
+			const altSeason = this.predictFthofAt(n, undefined, onSeasonNow ? "" : "easter");
+			const statusColor = actual.backfire ? "#fb7185" : "#4ade80";
 			const pct = Math.round(actual.failChance * 100);
 			html += `<div style="font-size:11.5px;padding:2px 0;">
 				<b>#${offset + 1}:</b> <span style="color:${statusColor};"><b>${actual.result}</b></span>
-				<span style="color:#999;">(${actual.backfire ? "Backfire" : "Success"}, ${pct}% fail | Win: ${winAlt.result} / Fail: ${failAlt.result})</span>
+				<span style="color:#94a3b8;">(${actual.backfire ? "Backfire" : "OK"}, ${pct}% fail | ${onSeasonNow ? "Off-Season" : "Easter/Val"}: <b>${altSeason.result}</b>)</span>
 			</div>`;
 		}
 		box.innerHTML = html;
@@ -1772,26 +2192,73 @@ Game.registerMod("cookie mod menu", {
 		}, "warning");
 		body.appendChild(devGrid);
 
+		this.addSectionTitle(body, "Mod Profiles & Presets");
+		const presetGrid = document.createElement("div");
+		presetGrid.className = "cmm-btn-grid";
+		const applyPreset = function (name, overrides) {
+			MOD.state = Object.assign({}, MOD.state, overrides);
+			MOD.syncAutoClicker();
+			MOD.updateToggleButtonBadge();
+			MOD.applyAppearance();
+			Game.recalculateGains = 1;
+			MOD.logEvent(`Applied preset: ${name}`);
+			MOD.renderTab();
+		};
+		MOD.addActionButton(presetGrid, "Idle Chill", function () {
+			applyPreset("Idle Chill", {
+				autoClick: false, autoGolden: true, skipWrath: true, autoStormDrops: true,
+				autoReindeer: true, autoFortune: true, autoWrinkler: true, wrinklerOnlyWhenFull: true,
+				autoHarvestGarden: true, autoStockTrader: true, smartStockMode: true,
+				autoBuyUpgrades: true, autoBuyBuildings: true, bankReserveSecs: 6000, cpsMult: 1, clickMult: 1
+			});
+		});
+		MOD.addActionButton(presetGrid, "Combo Hunter", function () {
+			applyPreset("Combo Hunter", {
+				autoClick: true, autoClickCps: 50, autoGolden: true, skipWrath: true, autoStormDrops: true,
+				autoReindeer: true, autoFortune: true, autoFreezeGardenMature: true, autoHarvestGarden: false,
+				autoFthofGood: true, autoBuyUpgrades: false, autoBuyBuildings: false, bankReserveSecs: 42000
+			});
+		}, "neato");
+		MOD.addActionButton(presetGrid, "Full Auto", function () {
+			applyPreset("Full Auto", {
+				autoClick: true, autoClickCps: 50, autoGolden: true, skipWrath: true, autoStormDrops: true,
+				autoReindeer: true, autoFortune: true, autoWrinkler: true, wrinklerOnlyWhenFull: false,
+				autoHarvestGarden: true, autoFreezeGardenMature: false, autoStockTrader: true, smartStockMode: true,
+				autoFthofGood: true, autoBuyUpgrades: true, autoBuyTechUpgrades: true, autoBuyBuildings: true,
+				bankReserveSecs: 0
+			});
+		}, "neato");
+		MOD.addActionButton(presetGrid, "Export Config", function () {
+			Game.Prompt(
+				`<h3>Export Mod Config</h3><textarea id="cmmCfgArea" style="width:100%;height:120px;background:#12141c;color:#e2e8f0;border:1px solid #333b54;">${MOD.save().replace(/</g, "&lt;")}</textarea>`,
+				[["Close", "Game.ClosePrompt();"]]
+			);
+		});
+		MOD.addActionButton(presetGrid, "Import Config", function () {
+			Game.Prompt(
+				`<h3>Import Mod Config</h3><textarea id="cmmCfgImport" style="width:100%;height:120px;background:#12141c;color:#e2e8f0;border:1px solid #333b54;" placeholder="Paste exported JSON..."></textarea>`,
+				[
+					["Load", "var el=l('cmmCfgImport');if(el&&Game.mods['cookie mod menu']){Game.mods['cookie mod menu'].load(el.value);}Game.ClosePrompt();"],
+					["Cancel", "Game.ClosePrompt();"]
+				]
+			);
+		});
+		body.appendChild(presetGrid);
+
 		this.addSectionTitle(body, "Mod Menu Settings");
 		const hkRow = document.createElement("div");
 		hkRow.className = "cmm-row";
 		hkRow.innerHTML = `
 			<div class="cmm-row-info">
-				<div class="cmm-row-label">Toggle Hotkey</div>
-				<div class="cmm-row-desc">Key used to open/close the mod menu.</div>
+				<div class="cmm-row-label">Toggle Hotkey (Current: <b>${MOD.state.hotkey}</b>)</div>
+				<div class="cmm-row-desc">Click Rebind and press any key (Esc cancels).</div>
 			</div>
-			<select class="cmm-select">
-				${["F8", "F9", "F10", "Insert", "m"].map(function (k) {
-					return `<option value="${k}" ${MOD.state.hotkey === k ? "selected" : ""}>${k.toUpperCase()}</option>`;
-				}).join("")}
-			</select>
 		`;
+		MOD.addActionButton(hkRow, MOD.capturingKey ? "Press any key..." : "Rebind Key", function () {
+			MOD.capturingKey = true;
+			MOD.renderTab();
+		}, MOD.capturingKey ? "cmm-on" : "neato");
 		body.appendChild(hkRow);
-		AddEvent(hkRow.querySelector("select"), "change", function (e) {
-			MOD.state.hotkey = e.target.value;
-			const btn = l("cmmToggleBtn");
-			if (btn) btn.title = `Toggle Cookie Mod Menu (${MOD.state.hotkey})`;
-		});
 
 		const opRow = document.createElement("div");
 		opRow.className = "cmm-row";

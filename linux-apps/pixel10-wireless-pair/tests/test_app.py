@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -10,10 +11,14 @@ from unittest.mock import patch
 from pixel10_wireless_pair.adb_client import (
     CommandResult,
     DiscoveredService,
+    discover_services,
+    find_adb,
     pair_and_verify,
     parse_adb_devices,
     parse_avahi_browse_output,
     parse_avahi_txt,
+    run_command,
+    troubleshoot_hint,
 )
 from pixel10_wireless_pair.config import AppConfig, load_config, save_config
 from pixel10_wireless_pair.parser import (
@@ -182,6 +187,109 @@ class AdbAndConfigTests(unittest.TestCase):
             self.assertEqual(loaded.last_ip, "192.168.0.105")
             self.assertEqual(loaded.last_connect_port, 40123)
             self.assertEqual(loaded.last_serial, "SERIAL123")
+
+    def test_run_command_preserves_partial_output_on_timeout(self) -> None:
+        sample_bytes = (
+            b'=;wlo1;IPv4;adb-61270DLCR005Q1-ltly5A;_adb-tls-pairing._tcp;local;'
+            b'Android_8Y5S1W6P.local;192.168.0.102;41999;"name=Pixel 10"\n'
+        )
+        timeout_exc = subprocess.TimeoutExpired(
+            cmd=["avahi-browse", "-rpt", "_adb-tls-pairing._tcp"],
+            timeout=3,
+            output=sample_bytes,
+            stderr=b"Timeout waiting on stale record",
+        )
+        with patch("pixel10_wireless_pair.adb_client.subprocess.run", side_effect=timeout_exc):
+            res = run_command(["avahi-browse", "-rpt", "_adb-tls-pairing._tcp"], timeout=3)
+        self.assertEqual(res.returncode, 124)
+        self.assertIn("Android_8Y5S1W6P.local", res.stdout)
+        self.assertIn("Timed out after 3s.", res.stderr)
+
+    def test_discover_services_keeps_resolved_entries_when_avahi_times_out(self) -> None:
+        partial = (
+            '=;wlo1;IPv4;adb-61270DLCR005Q1-ltly5A;_adb-tls-pairing._tcp;local;'
+            'Android_8Y5S1W6P.local;192.168.0.102;41999;'
+            '"name=Pixel 10" "given_name=Pixel 10"\n'
+        )
+
+        def fake_run(cmd, timeout=5):
+            if "_adb-tls-pairing._tcp" in cmd:
+                return CommandResult(cmd, 124, partial, "Timed out after 5s.")
+            return CommandResult(cmd, 0, "", "")
+
+        with (
+            patch("pixel10_wireless_pair.adb_client.find_avahi_tool", return_value="/usr/bin/avahi-browse"),
+            patch("pixel10_wireless_pair.adb_client.run_command", side_effect=fake_run),
+        ):
+            svcs, logs, hint = discover_services(timeout=5)
+        self.assertEqual(len(svcs), 1)
+        self.assertEqual(svcs[0].ip_endpoint, "192.168.0.102:41999")
+        self.assertEqual(hint, "")
+        self.assertTrue(any("kept 1 resolved service" in line for line in logs))
+
+    def test_find_adb_prefers_newer_sdk_over_debian(self) -> None:
+        sdk = Path("/fake/sdk/adb")
+        deb = Path("/usr/bin/adb")
+
+        def fake_probe(path: str):
+            if path == str(sdk):
+                return ("37.0.3-16887417", (37, 0, 3))
+            return ("34.0.5-debian", (34, 0, 5))
+
+        with (
+            patch("pixel10_wireless_pair.adb_client._candidate_adb_paths", return_value=[deb, sdk]),
+            patch("pixel10_wireless_pair.adb_client._probe_adb_version", side_effect=fake_probe),
+        ):
+            self.assertEqual(find_adb(), str(sdk))
+
+    def test_pair_restarts_adb_and_retries_on_protocol_fault(self) -> None:
+        cfg = AppConfig(expected_hostname="Android_8Y5S1W6P.local", auto_connect_after_pair=False)
+        pairing_svc = DiscoveredService(
+            service_type="_adb-tls-pairing._tcp",
+            instance_name="adb-61270DLCR005Q1-ltly5A",
+            hostname="Android_8Y5S1W6P.local",
+            address="192.168.0.102",
+            port=41999,
+            protocol="IPv4",
+            txt={"name": "Pixel 10"},
+        )
+        pair_calls = 0
+
+        def fake_run(cmd, timeout=15):
+            nonlocal pair_calls
+            if cmd[1] == "pair":
+                pair_calls += 1
+                if pair_calls == 1:
+                    return CommandResult(cmd, 1, "", "error: protocol fault (couldn't read status length): Success")
+                return CommandResult(cmd, 0, "Successfully paired to 192.168.0.102:41999", "")
+            if cmd[1] in ("kill-server", "start-server"):
+                return CommandResult(cmd, 0, "", "")
+            return CommandResult(cmd, 0, "", "")
+
+        with (
+            patch("pixel10_wireless_pair.adb_client.resolve_mdns", return_value=(None, [])),
+            patch("pixel10_wireless_pair.adb_client.run_command", side_effect=fake_run) as mock_run,
+        ):
+            res = pair_and_verify(
+                target_host="Android_8Y5S1w6P.local",
+                port=41999,
+                pairing_code="523575",
+                cfg=cfg,
+                hostname="Android_8Y5S1w6P.local",
+                peer_services=[pairing_svc],
+                adb_path="/home/linux/Android/Sdk/platform-tools/adb",
+            )
+        self.assertTrue(res.ok)
+        self.assertEqual(res.target_used, "192.168.0.102:41999")
+        self.assertEqual(pair_calls, 2)
+        cmds = [c.args[0][1] for c in mock_run.call_args_list]
+        self.assertEqual(cmds, ["pair", "kill-server", "start-server", "pair"])
+
+    def test_troubleshoot_hint_distinguishes_protocol_fault(self) -> None:
+        fault_hint = troubleshoot_hint("error: protocol fault (couldn't read status length): Success")
+        self.assertIn("ADB server crashed", fault_hint)
+        pw_hint = troubleshoot_hint("Failed: Wrong password or connection was dropped.")
+        self.assertIn("Pairing code or QR session expired", pw_hint)
 
 
 if __name__ == "__main__":

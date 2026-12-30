@@ -2,4 +2,4 @@
 
 __app_name__ = "Pixel 10 Wireless Pair"
 __pkg_name__ = "pixel10-wireless-pair"
-__version__ = "1.0.0"
+__version__ = "1.0.1"

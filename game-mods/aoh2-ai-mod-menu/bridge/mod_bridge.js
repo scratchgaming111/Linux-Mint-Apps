@@ -33,6 +33,7 @@
     var RTS = null;
 
     var PORT = 47202;
+    var BRIDGE_VERSION = "2.0";
     var fieldCache = {};
     var methodCache = {};
 
@@ -456,12 +457,16 @@
             if (!inCampaign) {
                 return {
                     connected: true,
+                    bridgeVersion: BRIDGE_VERSION,
                     inCampaign: false,
                     inMainMenu: mm ? Boolean(cm(mm, "getInMainMenu")) : true,
                     inGameView: mm ? Boolean(cm(mm, "getInGameView")) : false,
                     playersSize: g ? Number(cm(g, "getPlayersSize")) : 0,
                     sandboxMode: Boolean(gf(CFG, "SANDBOX_MODE")),
                     fogOfWar: Number(gf(CFG, "FOG_OF_WAR")),
+                    rtsPaused: RTS ? Boolean(gf(RTS, "PAUSE")) : true,
+                    rtsSpeed: RTS ? Number(gf(RTS, "SPEED")) : 1,
+                    rtsMaxSpeed: RTS ? Number(gf(RTS, "MAX_SPEED")) : 5,
                     autoRejectPeace: autoRejectPeace,
                     peaceOffersRejected: peaceOffersRejected,
                     lastRejectedPeaceFrom: lastRejectedPeaceFrom
@@ -512,6 +517,7 @@
 
             return {
                 connected: true,
+                bridgeVersion: BRIDGE_VERSION,
                 inCampaign: true,
                 turn: Number(gf(GameCalendar, "TURN_ID")),
                 date: String(cm(GameCalendar, "getCurrentDate")),
@@ -520,6 +526,9 @@
                 sandboxMode: Boolean(gf(CFG, "SANDBOX_MODE")),
                 fogOfWar: Number(gf(CFG, "FOG_OF_WAR")),
                 spectatorMode: Boolean(gf(CFG, "SPECTATOR_MODE")),
+                rtsPaused: RTS ? Boolean(gf(RTS, "PAUSE")) : true,
+                rtsSpeed: RTS ? Number(gf(RTS, "SPEED")) : 1,
+                rtsMaxSpeed: RTS ? Number(gf(RTS, "MAX_SPEED")) : 5,
                 autoRejectPeace: autoRejectPeace,
                 peaceOffersRejected: peaceOffersRejected,
                 lastRejectedPeaceFrom: lastRejectedPeaceFrom,
@@ -795,6 +804,32 @@
             return { ok: true, type: t, detail: "Updated game rules", autoRejectPeace: autoRejectPeace };
         }
 
+        if (t === "set_rts_state") {
+            if (!RTS) return { ok: false, type: t, error: "RTS controller unavailable" };
+            var prevPaused = Boolean(gf(RTS, "PAUSE"));
+            var prevSpeed = Number(gf(RTS, "SPEED"));
+            if (act.paused !== undefined) {
+                var wantPaused = Boolean(act.paused);
+                if (wantPaused !== prevPaused) cm(RTS, "pauseUnpause");
+            }
+            if (act.togglePause) {
+                cm(RTS, "pauseUnpause");
+            }
+            if (act.speed !== undefined) {
+                var maxSpd = Number(gf(RTS, "MAX_SPEED")) || 5;
+                var nextSpd = Math.max(1, Math.min(maxSpd, Math.round(Number(act.speed))));
+                sf(RTS, "SPEED", nextSpd);
+            }
+            return {
+                ok: true,
+                type: t,
+                beforePaused: prevPaused,
+                beforeSpeed: prevSpeed,
+                rtsPaused: Boolean(gf(RTS, "PAUSE")),
+                rtsSpeed: Number(gf(RTS, "SPEED"))
+            };
+        }
+
         if (t === "toast") {
             var toastObj = gf(CFG, "toast");
             if (toastObj && act.message) {
@@ -938,10 +973,13 @@
             if (!civB) return { ok: false, type: t, error: "Civilization not found" };
             var count = Number(cm(civB, "getNumOfProvinces"));
             var updated = 0;
+            var captureUndo = count <= 150;
+            var beforeProvinces = captureUndo ? [] : null;
             for (var idx = 0; idx < count; idx++) {
                 var pidB = Number(cm(civB, "getProvinceID", idx));
                 var prB = cm(g, "getProvince", pidB);
                 if (!prB) continue;
+                if (beforeProvinces) beforeProvinces.push(summarizeProvince(pidB));
                 if (act.happiness !== undefined) {
                     var hb = Number(act.happiness);
                     if (hb > 1.0) hb = hb / 100.0;
@@ -979,7 +1017,9 @@
                 updated++;
             }
             if (cidB === pCivId && mm) cm(mm, "updateInGame_TOP_All", cidB);
-            return { ok: true, type: t, civId: cidB, provincesUpdated: updated };
+            var bulkOut = { ok: true, type: t, civId: cidB, provincesUpdated: updated };
+            if (beforeProvinces) bulkOut.beforeProvinces = beforeProvinces;
+            return bulkOut;
         }
 
         if (t === "diplomacy") {
@@ -1016,6 +1056,7 @@
             }
             var cB = resolveCivId(act.civB);
             if (cB < 1) return { ok: false, type: t, error: "Invalid civB" };
+            var dipMeta = { ok: true, type: t, op: op, civA: cA, civB: cB };
             if (op === "declare_war") {
                 cm(g, "declareWar", cA, cB, false);
             } else if (op === "white_peace") {
@@ -1023,6 +1064,8 @@
             } else if (op === "white_peace_return") {
                 cm(g, "whitePeace_ReturnProvincesToRightfulOwners", cA, cB);
             } else if (op === "set_relation") {
+                dipMeta.beforeRelationAB = Number(cm(g, "getCivRelation_OfCivB", cA, cB));
+                dipMeta.beforeRelationBA = Number(cm(g, "getCivRelation_OfCivB", cB, cA));
                 var val = Number(act.value !== undefined ? act.value : 100);
                 cm(g, "setCivRelation_OfCivB", cA, cB, val);
                 cm(g, "setCivRelation_OfCivB", cB, cA, val);
@@ -1035,8 +1078,12 @@
             } else if (op === "set_military_access") {
                 cm(g, "setMilitaryAccess", cA, cB, Math.max(0, Math.round(Number(act.value !== undefined ? act.value : 20))));
             } else if (op === "set_vassal") {
+                var vassalCiv = cm(g, "getCiv", cB);
+                dipMeta.beforePuppetOf = vassalCiv ? Number(cm(vassalCiv, "getPuppetOfCivID")) : cB;
                 cm(g, "setVassal_OfCiv", cB, cA);
             } else if (op === "free_vassal") {
+                var freedCiv = cm(g, "getCiv", cB);
+                dipMeta.beforePuppetOf = freedCiv ? Number(cm(freedCiv, "getPuppetOfCivID")) : cB;
                 cm(g, "ressetVassal_CivID", cB);
             } else if (op === "annex_civ") {
                 var victim = cm(g, "getCiv", cB);
@@ -1048,11 +1095,12 @@
                 for (var vj = 0; vj < pids.length; vj++) {
                     cm(cm(g, "getProvince", pids[vj]), "setCivID", cA, false);
                 }
+                dipMeta.annexedProvinceIds = pids;
             } else {
                 return { ok: false, type: t, error: "Unknown diplomacy op: " + op };
             }
             if (pCivId > 0 && mm) cm(mm, "updateInGame_TOP_All", pCivId);
-            return { ok: true, type: t, op: op, civA: cA, civB: cB };
+            return dipMeta;
         }
 
         if (t === "select_province") {
@@ -1114,16 +1162,27 @@
     server.createContext("/ping", function (ex) {
         try {
             if (!isGdxReady()) {
-                sendJson(ex, 200, { ok: true, port: PORT, inCampaign: false, initializing: true });
+                sendJson(ex, 200, { ok: true, bridgeVersion: BRIDGE_VERSION, port: PORT, inCampaign: false, initializing: true });
                 return;
             }
             var snap = runOnGdxThread(function () {
-                return { ok: true, port: PORT, inCampaign: isInCampaign() };
+                return { ok: true, bridgeVersion: BRIDGE_VERSION, port: PORT, inCampaign: isInCampaign() };
             });
             sendJson(ex, 200, snap);
         } catch (e) {
-            sendJson(ex, 200, { ok: true, port: PORT, inCampaign: false, initializing: true });
+            sendJson(ex, 200, { ok: true, bridgeVersion: BRIDGE_VERSION, port: PORT, inCampaign: false, initializing: true });
         }
+    });
+
+    server.createContext("/health", function (ex) {
+        sendJson(ex, 200, {
+            ok: true,
+            bridgeVersion: BRIDGE_VERSION,
+            port: PORT,
+            gdxReady: isGdxReady(),
+            autoRejectPeace: autoRejectPeace,
+            peaceOffersRejected: peaceOffersRejected
+        });
     });
 
     server.createContext("/status", function (ex) {
@@ -1211,5 +1270,5 @@
     autoRejectThread.start();
 
     server.start();
-    java.lang.System.out.println("[AoH2-ModBridge] Listening on http://127.0.0.1:" + PORT + " (autoRejectPeace=" + autoRejectPeace + ")");
+    java.lang.System.out.println("[AoH2-ModBridge v" + BRIDGE_VERSION + "] Listening on http://127.0.0.1:" + PORT + " (autoRejectPeace=" + autoRejectPeace + ")");
 })();

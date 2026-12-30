@@ -92,6 +92,21 @@ class GameFilesManager:
         (self.backup_dir / f"{dst.name}.meta.json").write_text(json.dumps(meta), encoding="utf-8")
         return dst
 
+    def write_file_full(self, rel_path: str, content: str, validate_json: bool = True) -> Dict[str, Any]:
+        p = self.resolve_safe_path(rel_path)
+        if validate_json and p.suffix.lower() == ".json":
+            try:
+                json.loads(content)
+            except json.JSONDecodeError as exc:
+                return {
+                    "ok": False,
+                    "error": f"Invalid JSON in {rel_path} (line {exc.lineno}, col {exc.colno}): {exc.msg}",
+                }
+        p.parent.mkdir(parents=True, exist_ok=True)
+        backup_path = self.backup_file(rel_path)
+        p.write_text(content, encoding="utf-8")
+        return {"ok": True, "path": rel_path, "backup": str(backup_path)}
+
     def edit_file_replace(self, rel_path: str, find_text: str, replace_text: str) -> Dict[str, Any]:
         p = self.resolve_safe_path(rel_path)
         if not p.is_file():
@@ -105,21 +120,22 @@ class GameFilesManager:
                 "ok": False,
                 "error": f"Target text matched {count} times in {rel_path}; provide more surrounding context.",
             }
-        backup_path = self.backup_file(rel_path)
         updated = original.replace(find_text, replace_text, 1)
+        if p.suffix.lower() == ".json":
+            try:
+                json.loads(updated)
+            except json.JSONDecodeError as exc:
+                return {
+                    "ok": False,
+                    "error": f"Edit would produce invalid JSON in {rel_path} (line {exc.lineno}, col {exc.colno}): {exc.msg}",
+                }
+        backup_path = self.backup_file(rel_path)
         p.write_text(updated, encoding="utf-8")
         return {
             "ok": True,
             "path": rel_path,
             "backup": str(backup_path),
         }
-
-    def write_file_full(self, rel_path: str, content: str) -> Dict[str, Any]:
-        p = self.resolve_safe_path(rel_path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        backup_path = self.backup_file(rel_path)
-        p.write_text(content, encoding="utf-8")
-        return {"ok": True, "path": rel_path, "backup": str(backup_path)}
 
     def list_backups(self, limit: int = 40) -> List[Dict[str, Any]]:
         items: List[Dict[str, Any]] = []
@@ -151,14 +167,14 @@ class GameFilesManager:
         return {"ok": True, "restored": meta["rel_path"]}
 
     def set_windowed_mode(self, width: int = 1600, height: int = 900, fullscreen: bool = False) -> Dict[str, Any]:
-        content = (
-            f"WIDTH={width}\n"
-            f"HEIGHT={height}\n"
-            f"FULLSCREEN={'true' if fullscreen else 'false'}\n"
-            f"ANTIALIASING=2\n"
-            f"VSYNC=true\n"
-        )
-        return self.write_file_full("config.ini", content)
+        cfg = self.read_config_ini()
+        cfg["WIDTH"] = str(int(width))
+        cfg["HEIGHT"] = str(int(height))
+        cfg["FULLSCREEN"] = "true" if fullscreen else "false"
+        cfg.setdefault("ANTIALIASING", "2")
+        cfg.setdefault("VSYNC", "true")
+        content = "\n".join(f"{k}={v}" for k, v in cfg.items()) + "\n"
+        return self.write_file_full("config.ini", content, validate_json=False)
 
     def read_config_ini(self) -> Dict[str, str]:
         p = self.game_dir / "config.ini"
