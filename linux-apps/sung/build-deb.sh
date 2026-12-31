@@ -137,9 +137,19 @@ else
     fi
     echo "Building $PKG_NAME $VERSION from source in $UPSTREAM_DIR ..."
     if [ -d "$ROOT_DIR/patches" ]; then
-        for patch_file in "$ROOT_DIR/patches/"*.patch; do
+        mapfile -t PATCH_FILES < <(printf '%s\n' "$ROOT_DIR/patches/"*.patch | sort)
+        APPLIED_IDX=-1
+        for i in "${!PATCH_FILES[@]}"; do
+            patch_file="${PATCH_FILES[$i]}"
             [ -f "$patch_file" ] || continue
             if git -C "$UPSTREAM_DIR" apply --reverse --check "$patch_file" >/dev/null 2>&1; then
+                APPLIED_IDX="$i"
+            fi
+        done
+        for i in "${!PATCH_FILES[@]}"; do
+            patch_file="${PATCH_FILES[$i]}"
+            [ -f "$patch_file" ] || continue
+            if [ "$i" -le "$APPLIED_IDX" ]; then
                 echo "Patch already applied: $(basename "$patch_file")"
             else
                 echo "Applying patch: $(basename "$patch_file")"

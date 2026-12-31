@@ -1,0 +1,5 @@
+include ".gtkrc-xfce"
+gtk-theme-name="Mint-Y-Dark-Aqua"
+gtk-icon-theme-name="Mint-Y-Sand"
+gtk-cursor-theme-name="Bibata-Modern-Classic"
+gtk-cursor-theme-size=24

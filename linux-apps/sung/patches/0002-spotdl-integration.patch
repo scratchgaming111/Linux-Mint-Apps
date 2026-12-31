@@ -1,0 +1,3026 @@
+diff --git a/crates/sung-app/src/app.rs b/crates/sung-app/src/app.rs
+index 49d1874..81021ca 100644
+--- a/crates/sung-app/src/app.rs
++++ b/crates/sung-app/src/app.rs
+@@ -74,6 +74,8 @@ pub(crate) enum Tab {
+     Artists,
+     /// Kinds of music, while there are files that say theirs.
+     Genres,
++    /// Batch download Spotify playlists and songs with `spotdl`.
++    Downloads,
+ }
+ 
+ /// What stands beside the main pane.
+@@ -566,6 +568,8 @@ pub struct App {
+     pub(crate) volume_words: Option<TextEdit>,
+     /// What is typed to find a setting, while that field is open.
+     pub(crate) seeking: Option<TextEdit>,
++    /// Text boxes in the batch spotDL downloader.
++    pub(crate) spotdl_boxes: Vec<TextEdit>,
+     /// What something is being dragged over that would take it.
+     pub(crate) drop_at: Option<Over>,
+     pub(crate) background: RefCell<Background>,
+@@ -706,6 +710,7 @@ impl App {
+             accent: Cell::default(),
+             volume_words: None,
+             seeking: None,
++            spotdl_boxes: vec![TextEdit::default()],
+             drop_at: None,
+             held: RefCell::default(),
+             background: RefCell::default(),
+@@ -1209,6 +1214,7 @@ impl App {
+                 | Page::Source { .. }
+                 | Page::Statistics
+                 | Page::Sessions
++                | Page::Spotdl
+                 | Page::Sound
+                 | Page::Settings => false,
+             }
+diff --git a/crates/sung-app/src/files.rs b/crates/sung-app/src/files.rs
+index c6f5c38..d6c2c0c 100644
+--- a/crates/sung-app/src/files.rs
++++ b/crates/sung-app/src/files.rs
+@@ -24,6 +24,8 @@ pub(crate) enum Purpose {
+     ImportPlaylist,
+     /// Look through a folder for music.
+     Folder,
++    /// Choose the destination folder for `spotdl` downloads.
++    SpotdlFolder,
+     /// Add single songs.
+     Songs,
+     /// Say where the file of a song is now.
+@@ -46,6 +48,9 @@ impl Purpose {
+             Self::ExportPlaylist(id, _) => Command::ExportPlaylist { id, file },
+             Self::ImportPlaylist => Command::ImportPlaylist(file),
+             Self::Folder => Command::AddFolder(file),
++            Self::SpotdlFolder => {
++                Command::Set(Setting::Spotdl(sung_model::SpotdlChoice::Folder(Some(file))))
++            }
+             Self::Songs => Command::AddFiles(vec![file]),
+             Self::Locate(id) => Command::Locate { id, file },
+             Self::Film(track) => Command::MoveCover(track, MovingChoice::File(file)),
+@@ -80,6 +85,7 @@ impl Purpose {
+             }
+             Self::ImportPlaylist => ("Import playlist", None),
+             Self::Folder => ("Add a music folder", None),
++            Self::SpotdlFolder => ("Choose spotDL download folder", None),
+             Self::Songs => ("Add songs", None),
+             Self::Locate(_) => ("Where is this song?", None),
+             Self::Film(_) => ("Choose a cover that moves", None),
+@@ -98,7 +104,7 @@ impl Purpose {
+                 options.filter("Playlist", &["m3u8", "m3u"])
+             }
+             // Where most people have it, under every system.
+-            Self::Folder => FileDialogOptions {
++            Self::Folder | Self::SpotdlFolder => FileDialogOptions {
+                 directory: std::env::home_dir()
+                     .map(|home| home.join("Music"))
+                     .filter(|music| music.is_dir()),
+@@ -157,7 +163,7 @@ pub(crate) fn choose(purpose: Purpose, tx: &mut Tx) {
+                 then(app, purpose, one(answer));
+             });
+         }
+-        Purpose::Folder => tx.open_folders(options, move |app: &mut App, answer, _: &mut Tx| {
++        Purpose::Folder | Purpose::SpotdlFolder => tx.open_folders(options, move |app: &mut App, answer, _: &mut Tx| {
+             then(app, purpose, answer);
+         }),
+         Purpose::Songs => tx.open_files(options, move |app: &mut App, answer, _: &mut Tx| {
+diff --git a/crates/sung-app/src/lib.rs b/crates/sung-app/src/lib.rs
+index 3634bb0..6589683 100644
+--- a/crates/sung-app/src/lib.rs
++++ b/crates/sung-app/src/lib.rs
+@@ -95,6 +95,7 @@ mod sliders;
+ mod songs;
+ mod sounds;
+ mod sources;
++mod spotdl;
+ mod stage;
+ mod statistics;
+ mod storage;
+diff --git a/crates/sung-app/src/nav.rs b/crates/sung-app/src/nav.rs
+index 652b1e5..c8ded99 100644
+--- a/crates/sung-app/src/nav.rs
++++ b/crates/sung-app/src/nav.rs
+@@ -67,6 +67,8 @@ pub enum Page {
+     Statistics,
+     /// The queues that were put away.
+     Sessions,
++    /// Download Spotify tracks, albums and playlists with `spotdl`.
++    Spotdl,
+     /// How the music sounds.
+     Sound,
+     /// Settings.
+@@ -89,6 +91,7 @@ impl Page {
+             | Self::Statistics
+             | Self::Following
+             | Self::Sessions
++            | Self::Spotdl
+             | Self::Sound
+             | Self::Settings => None,
+             Self::Shelf { from, .. } => Some(from.clone()),
+diff --git a/crates/sung-app/src/overlays.rs b/crates/sung-app/src/overlays.rs
+index 6bd81d3..e35e870 100644
+--- a/crates/sung-app/src/overlays.rs
++++ b/crates/sung-app/src/overlays.rs
+@@ -398,6 +398,7 @@ fn song_lines(
+         lines.push((if i == 0 { line.apart() } else { line }, act));
+     }
+     lines.extend(track.link().map(copy_line));
++    lines.extend(crate::spotdl::song_lines(app, track));
+     lines.push((
+         Item::new("menu details", &sung_assets::INFO, "Details"),
+         Act::Details(Arc::clone(track)),
+@@ -679,6 +680,12 @@ pub(crate) fn library_lines(app: &App) -> Vec<(Item, Act)> {
+         ),
+         item("smart", &TUNE, "New smart playlist", Act::Rules(None)),
+         filing::new_line(),
++        item(
++            "spotdl",
++            &PLUS,
++            "Download from Spotify (spotDL)",
++            Act::Open(Page::Spotdl),
++        ),
+         item(
+             "statistics",
+             &sung_assets::CHART,
+@@ -708,7 +715,7 @@ pub(crate) fn library_lines(app: &App) -> Vec<(Item, Act)> {
+         Tab::Albums => "albums",
+         Tab::Artists => "artists",
+         Tab::Genres => sources::GENRES_LAYOUT,
+-        Tab::Playlists | Tab::Songs => return lines,
++        Tab::Playlists | Tab::Songs | Tab::Downloads => return lines,
+     };
+     let (line, act) = app.layout_line(page);
+     lines.push((line.apart(), act));
+diff --git a/crates/sung-app/src/pages.rs b/crates/sung-app/src/pages.rs
+index 323cda6..5ed8aad 100644
+--- a/crates/sung-app/src/pages.rs
++++ b/crates/sung-app/src/pages.rs
+@@ -50,6 +50,7 @@ pub(crate) fn main(app: &App) -> El {
+         Page::Following => following::following(app, width),
+         Page::Statistics => crate::statistics::statistics(app),
+         Page::Sessions => crate::sessions::sessions(app),
++        Page::Spotdl => crate::spotdl::page(app),
+         Page::Sound => crate::sounds::page(app),
+         Page::Settings => crate::settings::page(app),
+         Page::Source { source, view } => crate::sources::page(app, *source, *view),
+@@ -191,6 +192,7 @@ fn search(app: &App, width: f32) -> El {
+         .child(body);
+     let content = col()
+         .w_full()
++        .children(spotify_offer(app))
+         .children(crate::sources::where_to_search(app))
+         .children(crate::offers::offers(app))
+         .children(own_matches(app, width))
+@@ -198,6 +200,61 @@ fn search(app: &App, width: f32) -> El {
+     page(app, content)
+ }
+ 
++/// Shows a one-click download bar when a Spotify link or URI is entered in Search.
++fn spotify_offer(app: &App) -> Option<El> {
++    let query = app.search.edit.text.trim();
++    if !sung_model::is_spotify_url(query) {
++        return None;
++    }
++    let t = &app.theme();
++    let margin = app.layout.get().class.margin();
++    let link: Arc<str> = Arc::from(query);
++    let busy = app.now.spotdl.phase.is_busy();
++    let download = Button::new(t, "search spotdl download", "Download", Look::Filled)
++        .glyph(&PLUS)
++        .enabled(app.now.spotdl.available && !busy)
++        .build();
++    let download = if app.now.spotdl.available && !busy {
++        download.on_press(move |app: &mut App, tx: &mut Tx| {
++            app.send(Command::SpotdlDownload {
++                queries: vec![Arc::clone(&link)],
++            });
++            app.open(Page::Spotdl, tx);
++        })
++    } else {
++        download
++    };
++    let open = Button::new(t, "search spotdl open", "Open downloader", Look::Text)
++        .build()
++        .on_press(|app: &mut App, tx: &mut Tx| app.open(Page::Spotdl, tx));
++    let card = row()
++        .w_full()
++        .flex_wrap()
++        .px(space::L)
++        .py(space::M)
++        .gap(space::S)
++        .center_y()
++        .radius(shape::LARGE)
++        .fill(t.surface_container)
++        .child(
++            paragraph(
++                "Spotify link detected — download it to your library with spotDL.",
++                type_scale::BODY_LARGE,
++                t.on_surface,
++            )
++            .grow(1.0)
++            .min_w(metrics::LIST_PANE * 0.5),
++        )
++        .child(row().gap(space::XS).child(open).child(download));
++    Some(
++        el().key("spotify offer")
++            .w_full()
++            .px(margin)
++            .py(space::S)
++            .child(card),
++    )
++}
++
+ impl App {
+     /// Plays or opens what the address in the search field stands for, if it is one.
+     pub(crate) fn open_link(&mut self, tx: &mut Tx) {
+@@ -617,13 +674,16 @@ fn top_result(app: &App, group: &Collection, width: f32) -> El {
+ 
+ fn library(app: &App, width: f32) -> El {
+     let library = &app.now.library;
+-    let list = if library.ready {
++    let list = if app.tab == Tab::Downloads {
++        crate::spotdl::body(app)
++    } else if library.ready {
+         match app.tab {
+             Tab::Playlists => playlists(app, app.layout.get().class.margin()),
+             Tab::Songs => library_songs(app, library, width),
+             Tab::Albums => library_grid(app, "Albums", &DISC, &library.albums, width),
+             Tab::Artists => library_grid(app, "Artists", &PERSON, &library.artists, width),
+             Tab::Genres => genres(app, width),
++            Tab::Downloads => crate::spotdl::body(app),
+         }
+     } else {
+         waiting(app)
+@@ -1467,6 +1527,7 @@ pub(crate) fn words_begin(app: &App) -> Option<f32> {
+             Tab::Albums => groups("albums"),
+             Tab::Artists => groups("artists"),
+             Tab::Genres => groups(crate::sources::GENRES_LAYOUT),
++            Tab::Downloads => Some(0.0),
+         },
+         Page::Root(Destination::Search) if app.search.filter == SearchFilter::Songs => {
+             Some(songs())
+@@ -1478,7 +1539,7 @@ pub(crate) fn words_begin(app: &App) -> Option<f32> {
+             _ => Some(songs()),
+         },
+         Page::Sessions => Some(songs()),
+-        Page::Settings | Page::Sound => Some(0.0),
++        Page::Settings | Page::Sound | Page::Spotdl => Some(0.0),
+         Page::Source { source, view } => match view {
+             View::Albums | View::Artists | View::Genres => {
+                 groups(&crate::sources::layout_name(*source, *view))
+diff --git a/crates/sung-app/src/parts.rs b/crates/sung-app/src/parts.rs
+index 5c99ad8..cbe01f1 100644
+--- a/crates/sung-app/src/parts.rs
++++ b/crates/sung-app/src/parts.rs
+@@ -331,6 +331,7 @@ impl App {
+                 Tab::Albums => among(&library.albums),
+                 Tab::Artists => among(&library.artists),
+                 Tab::Genres => on(&crate::sources::GENRES),
++                Tab::Downloads => false,
+             },
+             Page::Root(Destination::Search) => {
+                 let own = self.search.own();
+diff --git a/crates/sung-app/src/sections.rs b/crates/sung-app/src/sections.rs
+index dc7a6ee..b30562c 100644
+--- a/crates/sung-app/src/sections.rs
++++ b/crates/sung-app/src/sections.rs
+@@ -16,12 +16,13 @@ use crate::parts::{bottom, page_key};
+ use crate::tops;
+ 
+ /// The sections in the order of the page.
+-pub(crate) const ALL: [(&str, &Glyph); 9] = [
++pub(crate) const ALL: [(&str, &Glyph); 10] = [
+     ("Appearance", &PALETTE),
+     ("Home", &HOME_OUTLINE),
+     ("Playback", &VOLUME),
+     ("Lyrics", &LYRICS),
+     ("Sources", &SOURCES),
++    ("Downloads", &HARD_DRIVE),
+     ("Library", &LIBRARY_OUTLINE),
+     ("Star ratings", &STAR),
+     ("Desktop", &DESKTOP),
+diff --git a/crates/sung-app/src/settings.rs b/crates/sung-app/src/settings.rs
+index ff82205..0812ad3 100644
+--- a/crates/sung-app/src/settings.rs
++++ b/crates/sung-app/src/settings.rs
+@@ -76,13 +76,14 @@ pub(crate) struct Group {
+ }
+ 
+ /// All there is on the page.
+-fn groups(app: &App, room: f32) -> [Group; 9] {
++fn groups(app: &App, room: f32) -> [Group; 10] {
+     [
+         appearance(app, room),
+         shelving::settings(app),
+         playback(app, room),
+         verses::settings(app, room),
+         crate::sources::settings(app),
++        crate::spotdl::settings(app),
+         library(app),
+         crate::taste::star_settings(app),
+         crate::keeping::settings(app),
+@@ -148,6 +149,7 @@ pub(crate) fn titles(app: &App) -> Vec<&'static str> {
+     all.extend(["Music folders"]);
+     all.extend([Kind::Server, Kind::Cider, Kind::Listens].map(Kind::title));
+     all.extend(["YouTube cookies", "Export library", "Import library"]);
++    all.extend(crate::spotdl::TITLES);
+     let old = app.now.library.importable.is_some();
+     all.extend(old.then_some("Copy from the old Sung"));
+     all.extend(crate::taste::TITLES);
+diff --git a/crates/sung-app/src/spotdl.rs b/crates/sung-app/src/spotdl.rs
+new file mode 100644
+index 0000000..7313212
+--- /dev/null
++++ b/crates/sung-app/src/spotdl.rs
+@@ -0,0 +1,836 @@
++//! Native Spotify downloader page backed by `spotdl`.
++
++use std::sync::Arc;
++
++use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row};
++use sung_assets::{CHECK, CLOSE, COPY, FOLDER, HARD_DRIVE, INFO, PLUS, REFRESH, SEARCH, TRASH};
++use sung_model::{
++    Command, Setting, Source, SpotdlChoice, SpotdlConfig, SpotdlEntryState, SpotdlFormat,
++    SpotdlOverwrite, SpotdlPhase, SpotdlPreset, Track,
++};
++use sung_theme::{Theme, metrics, shape, space, type_scale};
++use sung_ui::{
++    Button, Field, IconButton, Item, Look, Row, group, line, loading, paragraph, segmented, switch,
++};
++
++use crate::App;
++use crate::files::{self, Purpose};
++use crate::nav::Page;
++use crate::overlays::Act;
++use crate::parts::page as frame;
++use crate::settings::{Entry, Group, entry, entry_over};
++
++/// Maximum text boxes kept in the batch downloader UI.
++const MAX_BOXES: usize = 50;
++
++/// Key of box `idx`.
++fn box_key(idx: usize) -> String {
++    format!("spotdl box {idx}")
++}
++
++/// Settings section title.
++pub(crate) const TITLE: &str = "Spotify downloader (spotDL)";
++
++/// Names of every setting inside Downloads, for Settings search and Quick Actions.
++pub(crate) const TITLES: [&str; 11] = [
++    TITLE,
++    "Destination folder",
++    "Folder layout",
++    "Audio format",
++    "Bitrate",
++    "Existing files",
++    "Threads",
++    "YouTube fallback",
++    "Auto-retry failed songs",
++    "Save synced lyrics (.lrc)",
++    "Add downloaded songs to Sung",
++];
++
++/// Builds the `spotdl` search query for a song in Sung's library or search results.
++pub(crate) fn query_for_track(track: &Track) -> Arc<str> {
++    let artist = track.artist_line();
++    let artist = artist.trim();
++    let title = track.title.trim();
++    if artist.is_empty() {
++        Arc::from(title)
++    } else {
++        Arc::from(format!("{artist} - {title}"))
++    }
++}
++
++/// Right-click menu entry for downloading a non-local song.
++pub(crate) fn song_lines(app: &App, track: &Arc<Track>) -> Vec<(Item, Act)> {
++    if track.source == Source::Local {
++        return Vec::new();
++    }
++    let query = query_for_track(track);
++    let busy = app.now.spotdl.phase.is_busy();
++    let label = if busy {
++        "Download (queue)"
++    } else {
++        "Download"
++    };
++    let mut item = Item::new("menu download", &HARD_DRIVE, label);
++    item.enabled = app.now.spotdl.available;
++    vec![(
++        item,
++        Act::Send(Command::SpotdlDownload {
++            queries: vec![query],
++        }),
++    )]
++}
++
++/// The `Downloads` section inside Settings.
++pub(crate) fn settings(app: &App) -> Group {
++    let mut rows = vec![open_row(app)];
++    rows.extend(option_entries(app));
++    Group {
++        title: "Downloads",
++        rows,
++    }
++}
++
++/// Row that opens the full downloader page from Settings.
++fn open_row(app: &App) -> Entry {
++    let t = &app.theme();
++    let cfg = &app.now.settings.spotdl;
++    let status = &app.now.spotdl;
++    let dest = status.destination(cfg);
++    let detail = if status.available {
++        format!(
++            "{} · {} · {}",
++            cfg.format.label(),
++            cfg.preset.label(),
++            dest.display()
++        )
++    } else {
++        "spotdl not found on this system".to_owned()
++    };
++    let open = Button::new(t, "open spotdl", "Open", Look::Tonal)
++        .build()
++        .on_press(|app: &mut App, tx: &mut Tx| app.open(Page::Spotdl, tx));
++    entry(t, TITLE, Some(&detail), open)
++}
++
++/// Batch box helpers and submission actions on [`App`].
++impl App {
++    /// Collects all non-empty entries across all text boxes.
++    pub(crate) fn spotdl_filled_queries(&self) -> Vec<Arc<str>> {
++        self.spotdl_boxes
++            .iter()
++            .flat_map(|edit| edit.text.lines())
++            .map(str::trim)
++            .filter(|line| !line.is_empty())
++            .map(Arc::from)
++            .collect()
++    }
++
++    /// Ensures there is always at least one text box shown.
++    fn spotdl_ensure_box(&mut self) {
++        if self.spotdl_boxes.is_empty() {
++            self.spotdl_boxes.push(TextEdit::default());
++        }
++    }
++
++    /// Appends a new empty text box (up to [`MAX_BOXES`]) and focuses it.
++    pub(crate) fn spotdl_add_box(&mut self, tx: &mut Tx) {
++        if self.spotdl_boxes.len() >= MAX_BOXES {
++            return;
++        }
++        let idx = self.spotdl_boxes.len();
++        self.spotdl_boxes.push(TextEdit::default());
++        tx.focus_when_shown(box_key(idx), false);
++    }
++
++    /// Deletes box `idx`, leaving one empty box if it was the last one.
++    pub(crate) fn spotdl_remove_box(&mut self, idx: usize) {
++        if idx < self.spotdl_boxes.len() {
++            self.spotdl_boxes.remove(idx);
++        }
++        self.spotdl_ensure_box();
++    }
++
++    /// Deletes all boxes and leaves one fresh empty box focused.
++    pub(crate) fn spotdl_clear_boxes(&mut self, tx: &mut Tx) {
++        self.spotdl_boxes = vec![TextEdit::default()];
++        tx.focus_when_shown(box_key(0), false);
++    }
++
++    /// If multi-line text is pasted into box `idx`, splits lines into separate boxes.
++    pub(crate) fn spotdl_split_multiline(&mut self, idx: usize) {
++        let Some(text) = self.spotdl_boxes.get(idx).map(|e| e.text.clone()) else {
++            return;
++        };
++        if !text.contains('\n') && !text.contains('\r') {
++            return;
++        }
++        let parts: Vec<String> = text
++            .lines()
++            .map(str::trim)
++            .filter(|line| !line.is_empty())
++            .map(str::to_owned)
++            .collect();
++        if parts.is_empty() {
++            if let Some(edit) = self.spotdl_boxes.get_mut(idx) {
++                *edit = TextEdit::default();
++            }
++            return;
++        }
++        let available = MAX_BOXES.saturating_sub(self.spotdl_boxes.len().saturating_sub(1));
++        let capped: Vec<TextEdit> = parts
++            .into_iter()
++            .take(available.max(1))
++            .map(|line| TextEdit::new(&line))
++            .collect();
++        let tail = self.spotdl_boxes.split_off(idx + 1);
++        self.spotdl_boxes.pop();
++        self.spotdl_boxes.extend(capped);
++        self.spotdl_boxes.extend(tail);
++    }
++
++    /// Copies all non-empty boxes (one per line) to the clipboard.
++    pub(crate) fn spotdl_copy_all(&self, tx: &mut Tx) {
++        let all: Vec<&str> = self
++            .spotdl_boxes
++            .iter()
++            .flat_map(|edit| edit.text.lines())
++            .map(str::trim)
++            .filter(|line| !line.is_empty())
++            .collect();
++        if !all.is_empty() {
++            tx.copy(all.join("\n"));
++        }
++    }
++
++    /// Starts downloading all non-empty text boxes (keeps boxes so they can be copied/shared).
++    pub(crate) fn spotdl_submit(&mut self) {
++        let queries = self.spotdl_filled_queries();
++        if queries.is_empty() {
++            return;
++        }
++        self.send(Command::SpotdlDownload { queries });
++    }
++}
++
++/// The inner content of the downloader view (shared between `Library -> Downloads` and `Page::Spotdl`).
++pub(crate) fn body(app: &App) -> El {
++    let t = &app.theme();
++    let layout = app.layout.get();
++    let margin = layout.class.margin();
++    let cfg = &app.now.settings.spotdl;
++    let status = &app.now.spotdl;
++    let dest = status.destination(cfg);
++
++    let mut sections: Vec<El> = Vec::new();
++    if !status.available {
++        sections.push(missing_card(t));
++    }
++    sections.push(input_card(app, t, dest));
++    sections.push(progress_card(app, t));
++    sections.push(options_card(app, t));
++
++    col()
++        .w_full()
++        .pl(margin)
++        .pr(margin)
++        .pt(space::S)
++        .gap(space::XXL)
++        .items_center()
++        .children(sections.into_iter().map(|card| {
++            el().w_full().max_w(metrics::SETTINGS_MAX).child(card)
++        }))
++}
++
++/// The dedicated downloader page.
++pub(crate) fn page(app: &App) -> El {
++    frame(app, body(app))
++}
++
++fn missing_card(t: &Theme) -> El {
++    col()
++        .w_full()
++        .px(space::L)
++        .py(space::L)
++        .gap(space::XS)
++        .radius(shape::LARGE)
++        .fill(t.surface_container)
++        .child(line("spotdl was not found", type_scale::TITLE_SMALL, t.error))
++        .child(paragraph(
++            "Install spotdl (or spotdl-manager, which provides /opt/spotdl-manager/bin/spotdl) and restart Sung.",
++            type_scale::BODY_MEDIUM,
++            t.on_surface_variant,
++        ))
++}
++
++fn input_card(app: &App, t: &Theme, dest: &std::path::Path) -> El {
++    let status = &app.now.spotdl;
++    let busy = status.phase.is_busy();
++    let filled_count = app.spotdl_filled_queries().len();
++    let can_download = status.available && filled_count > 0;
++    let has_failed = !status.failed_queries.is_empty();
++    let can_add = app.spotdl_boxes.len() < MAX_BOXES;
++
++    let boxes: Vec<El> = app
++        .spotdl_boxes
++        .iter()
++        .enumerate()
++        .map(|(idx, edit)| {
++            let has_text = !edit.text.trim().is_empty();
++            let copy_text = edit.text.trim().to_owned();
++            let placeholder = format!(
++                "{}. Spotify playlist/song URL, YouTubeURL|SpotifyURL, or Artist - Title",
++                idx + 1
++            );
++            let field = Field::new(t, box_key(idx), edit, placeholder)
++                .glyph(&SEARCH)
++                .build(|input| {
++                    input
++                        .on_edit_opt(move |app: &mut App| app.spotdl_boxes.get_mut(idx))
++                        .on_key_preview(move |app: &mut App, key: &KeyEvent, tx: &mut Tx| {
++                            if key.key == Key::Enter {
++                                app.spotdl_split_multiline(idx);
++                                if idx + 1 == app.spotdl_boxes.len()
++                                    && app
++                                        .spotdl_boxes
++                                        .get(idx)
++                                        .is_some_and(|e| !e.text.trim().is_empty())
++                                {
++                                    app.spotdl_add_box(tx);
++                                } else {
++                                    app.spotdl_submit();
++                                }
++                                return true;
++                            }
++                            false
++                        })
++                        .on_submit(move |app: &mut App, _: &mut Tx| {
++                            app.spotdl_split_multiline(idx);
++                            app.spotdl_submit();
++                        })
++                })
++                .on_layout(move |app: &mut App, _| {
++                    if app
++                        .spotdl_boxes
++                        .get(idx)
++                        .is_some_and(|e| e.text.contains('\n') || e.text.contains('\r'))
++                    {
++                        app.spotdl_split_multiline(idx);
++                    }
++                });
++
++            let copy_btn = IconButton::new(
++                t,
++                format!("spotdl copy box {idx}"),
++                &COPY,
++                format!("Copy item {}", idx + 1),
++            )
++            .ink(t.on_surface_variant)
++            .quiet()
++            .enabled(has_text)
++            .build();
++            let copy_btn = if has_text {
++                copy_btn.on_press(move |_: &mut App, tx: &mut Tx| tx.copy(copy_text.clone()))
++            } else {
++                copy_btn
++            };
++
++            let delete_btn = IconButton::new(
++                t,
++                format!("spotdl delete box {idx}"),
++                &CLOSE,
++                format!("Delete item {}", idx + 1),
++            )
++            .ink(t.on_surface_variant)
++            .quiet()
++            .build()
++            .on_press(move |app: &mut App| app.spotdl_remove_box(idx));
++
++            row()
++                .key(format!("spotdl row {idx}"))
++                .w_full()
++                .gap(space::XS)
++                .center_y()
++                .child(field.grow(1.0).min_w(0.0))
++                .child(copy_btn)
++                .child(delete_btn)
++        })
++        .collect();
++
++    let download_label = match (busy, filled_count) {
++        (true, n) if n > 1 => format!("Queue all ({n})"),
++        (true, _) => "Queue".to_owned(),
++        (false, n) if n > 1 => format!("Download all ({n})"),
++        (false, _) => "Download".to_owned(),
++    };
++    let download = Button::new(t, "spotdl download", download_label, Look::Filled)
++        .glyph(&HARD_DRIVE)
++        .enabled(can_download)
++        .build();
++    let download = if can_download {
++        download.on_press(|app: &mut App| app.spotdl_submit())
++    } else {
++        download
++    };
++
++    let add_btn = Button::new(t, "spotdl add box", "Add box", Look::Tonal)
++        .glyph(&PLUS)
++        .enabled(can_add)
++        .build();
++    let add_btn = if can_add {
++        add_btn.on_press(|app: &mut App, tx: &mut Tx| app.spotdl_add_box(tx))
++    } else {
++        add_btn
++    };
++
++    let copy_all = Button::new(t, "spotdl copy all", "Copy all", Look::Tonal)
++        .glyph(&COPY)
++        .enabled(filled_count > 0)
++        .build();
++    let copy_all = if filled_count > 0 {
++        copy_all.on_press(|app: &mut App, tx: &mut Tx| app.spotdl_copy_all(tx))
++    } else {
++        copy_all
++    };
++
++    let delete_all = Button::new(t, "spotdl delete all", "Delete all", Look::Text)
++        .glyph(&TRASH)
++        .build()
++        .on_press(|app: &mut App, tx: &mut Tx| app.spotdl_clear_boxes(tx));
++
++    let cancel_btn = busy.then(|| {
++        Button::new(t, "spotdl cancel", "Cancel", Look::Tonal)
++            .glyph(&CLOSE)
++            .build()
++            .on_press(|app: &mut App| app.send(Command::SpotdlCancel))
++    });
++
++    let retry = (!busy && has_failed).then(|| {
++        Button::new(
++            t,
++            "spotdl retry",
++            format!("Retry failed ({})", status.failed_queries.len()),
++            Look::Tonal,
++        )
++        .glyph(&REFRESH)
++        .build()
++        .on_press(|app: &mut App| app.send(Command::SpotdlRetryFailed))
++    });
++
++    let rescan = (!busy).then(|| {
++        Button::new(t, "spotdl rescan", "Rescan library", Look::Text)
++            .glyph(&REFRESH)
++            .build()
++            .on_press(|app: &mut App| app.send(Command::Rescan))
++    });
++
++    let preview = app.now.settings.spotdl.preview_path(dest);
++    col()
++        .w_full()
++        .px(space::L)
++        .py(space::L)
++        .gap(space::M)
++        .radius(shape::LARGE)
++        .fill(t.surface_container)
++        .child(line(
++            "Batch download playlists & songs",
++            type_scale::TITLE_MEDIUM,
++            t.on_surface,
++        ))
++        .child(paragraph(
++            "Paste one Spotify URL, YouTubeURL|SpotifyURL pair, or search query per box. Pasting multiple lines splits automatically into separate boxes.",
++            type_scale::BODY_SMALL,
++            t.on_surface_variant,
++        ))
++        .child(col().w_full().gap(space::S).children(boxes))
++        .child(
++            row()
++                .w_full()
++                .flex_wrap()
++                .gap(space::S)
++                .center_y()
++                .child(download)
++                .child(add_btn)
++                .child(copy_all)
++                .child(delete_all)
++                .children(cancel_btn)
++                .children(retry)
++                .children(rescan),
++        )
++        .child(paragraph(
++            format!("Example output: {preview}"),
++            type_scale::BODY_SMALL,
++            t.on_surface_variant,
++        ))
++}
++
++fn progress_card(app: &App, t: &Theme) -> El {
++    let status = &app.now.spotdl;
++    let busy = status.phase.is_busy();
++    let has_data = busy
++        || !status.last_line.is_empty()
++        || !status.entries.is_empty()
++        || !status.log.is_empty()
++        || status.done > 0
++        || status.skipped > 0
++        || status.failed > 0;
++    if !has_data {
++        return el();
++    }
++
++    let phase_label = match status.phase {
++        SpotdlPhase::Idle => "Last run",
++        SpotdlPhase::Running => "Downloading…",
++        SpotdlPhase::Retrying => "Retrying failed songs…",
++    };
++
++    let copy_failed = (!status.failed_queries.is_empty()).then(|| {
++        let failed_text = status
++            .failed_queries
++            .iter()
++            .map(AsRef::as_ref)
++            .collect::<Vec<_>>()
++            .join("\n");
++        Button::new(t, "spotdl copy failed", "Copy failed", Look::Text)
++            .glyph(&COPY)
++            .build()
++            .on_press(move |_: &mut App, tx: &mut Tx| tx.copy(failed_text.clone()))
++    });
++
++    let clear = (!busy).then(|| {
++        Button::new(t, "spotdl clear", "Clear", Look::Text)
++            .glyph(&TRASH)
++            .build()
++            .on_press(|app: &mut App| app.send(Command::SpotdlClear))
++    });
++
++    let header = row()
++        .w_full()
++        .gap(space::S)
++        .center_y()
++        .children(busy.then(|| loading(t)))
++        .child(
++            line(phase_label, type_scale::TITLE_SMALL, t.on_surface)
++                .grow(1.0)
++                .min_w(0.0),
++        )
++        .child(line(
++            format!(
++                "{} downloaded · {} skipped · {} failed",
++                status.done, status.skipped, status.failed
++            ),
++            type_scale::BODY_SMALL,
++            t.on_surface_variant,
++        ))
++        .children(copy_failed)
++        .children(clear);
++
++    let last = (!status.last_line.is_empty()).then(|| {
++        paragraph(
++            status.last_line.as_ref(),
++            type_scale::BODY_MEDIUM,
++            t.on_surface_variant,
++        )
++    });
++
++    let entries: Vec<El> = status
++        .entries
++        .iter()
++        .rev()
++        .take(15)
++        .enumerate()
++        .map(|(i, item)| {
++            let (glyph, ink, kind_label) = match item.state {
++                SpotdlEntryState::Done => (&CHECK, t.primary, "Downloaded"),
++                SpotdlEntryState::Skipped => (&INFO, t.on_surface_variant, "Skipped"),
++                SpotdlEntryState::Failed => (&CLOSE, t.error, "Failed"),
++            };
++            Row::new(t, format!("spotdl entry {i}"), &*item.label)
++                .dense()
++                .detail(kind_label)
++                .leading(rune::icon(glyph.at(metrics::GLYPH_SMALL), metrics::GLYPH_SMALL).color(ink))
++                .build()
++        })
++        .collect();
++
++    let log_tail: Vec<El> = status
++        .log
++        .iter()
++        .rev()
++        .take(8)
++        .rev()
++        .map(|log_line| {
++            paragraph(
++                log_line.as_ref(),
++                type_scale::BODY_SMALL,
++                t.on_surface_variant,
++            )
++        })
++        .collect();
++
++    let log_box = (!log_tail.is_empty()).then(|| {
++        col()
++            .w_full()
++            .px(space::M)
++            .py(space::M)
++            .gap(space::XS)
++            .radius(shape::MEDIUM)
++            .fill(t.surface_container_highest)
++            .children(log_tail)
++    });
++
++    col()
++        .w_full()
++        .px(space::L)
++        .py(space::L)
++        .gap(space::M)
++        .radius(shape::LARGE)
++        .fill(t.surface_container)
++        .child(header)
++        .children(last)
++        .children((!entries.is_empty()).then(|| col().w_full().children(entries)))
++        .children(log_box)
++}
++
++fn options_card(app: &App, t: &Theme) -> El {
++    let rows = option_entries(app).into_iter().map(|item| item.el).collect();
++    group(t, "Download options", rows)
++}
++
++/// Shared default download settings used in both Settings -> Downloads and the downloader page.
++pub(crate) fn option_entries(app: &App) -> Vec<Entry> {
++    let t = &app.theme();
++    let cfg = &app.now.settings.spotdl;
++    let status = &app.now.spotdl;
++    let dest = status.destination(cfg);
++
++    let choose = Button::new(t, "spotdl choose folder", "Choose", Look::Tonal)
++        .glyph(&FOLDER)
++        .build()
++        .on_press(|_: &mut App, tx: &mut Tx| files::choose(Purpose::SpotdlFolder, tx));
++    let reset = cfg.folder.is_some().then(|| {
++        Button::new(t, "spotdl auto folder", "Auto", Look::Text)
++            .build()
++            .on_press(|app: &mut App| {
++                app.send(Command::Set(Setting::Spotdl(SpotdlChoice::Folder(None))));
++            })
++    });
++    let folder_controls = row().gap(space::XS).center_y().children(reset).child(choose);
++    let folder_detail = if cfg.folder.is_some() {
++        dest.display().to_string()
++    } else {
++        format!("{} (auto)", dest.display())
++    };
++    let folder_row = entry(t, "Destination folder", Some(&folder_detail), folder_controls);
++
++    let preset_idx = SpotdlPreset::ALL
++        .iter()
++        .position(|p| *p == cfg.preset)
++        .unwrap_or(0);
++    let preset_names: Vec<&str> = SpotdlPreset::ALL.iter().map(|p| p.short_label()).collect();
++    let preview = cfg.preview_path(dest);
++    let preset_hint = if cfg.preset == SpotdlPreset::ArtistYearAlbum {
++        "Recommended — matches your Music folder and sorts albums chronologically"
++    } else {
++        "Tip: Year-Album (recommended) matches your existing Music folder layout"
++    };
++    let preset_detail = format!("{preset_hint}\n{preview}");
++    let preset_row = entry_over(
++        t,
++        "Folder layout",
++        Some(&preset_detail),
++        segmented(t, "spotdl preset", "Folder layout", &preset_names, preset_idx, |el, i| {
++            let preset = SpotdlPreset::ALL[i];
++            el.on_press(move |app: &mut App| {
++                app.send(Command::Set(Setting::Spotdl(SpotdlChoice::Preset(preset))));
++            })
++        }),
++    )
++    .with(&preset_names);
++
++    let format_idx = SpotdlFormat::ALL
++        .iter()
++        .position(|f| *f == cfg.format)
++        .unwrap_or(0);
++    let format_names: Vec<&str> = SpotdlFormat::ALL.iter().map(|f| f.label()).collect();
++    let format_row = entry_over(
++        t,
++        "Audio format",
++        Some("MP3 (recommended) matches your existing Music folder"),
++        segmented(t, "spotdl format", "Audio format", &format_names, format_idx, |el, i| {
++            let fmt = SpotdlFormat::ALL[i];
++            el.on_press(move |app: &mut App| {
++                app.send(Command::Set(Setting::Spotdl(SpotdlChoice::Format(fmt))));
++            })
++        }),
++    )
++    .with(&format_names);
++
++    let br_idx = SpotdlConfig::BITRATES
++        .iter()
++        .position(|b| *b == &*cfg.bitrate)
++        .unwrap_or(0);
++    let bitrate_names = ["Auto", "320k", "256k", "192k", "128k"];
++    let bitrate_row = entry_over(
++        t,
++        "Bitrate",
++        None,
++        segmented(t, "spotdl bitrate", "Bitrate", &bitrate_names, br_idx, |el, i| {
++            let br = SpotdlConfig::BITRATES[i];
++            el.on_press(move |app: &mut App| {
++                app.send(Command::Set(Setting::Spotdl(SpotdlChoice::Bitrate(br.into()))));
++            })
++        }),
++    )
++    .with(&bitrate_names);
++
++    let overwrite_idx = SpotdlOverwrite::ALL
++        .iter()
++        .position(|o| *o == cfg.overwrite)
++        .unwrap_or(0);
++    let overwrite_names: Vec<&str> = SpotdlOverwrite::ALL.iter().map(|o| o.label()).collect();
++    let overwrite_row = entry(
++        t,
++        "Existing files",
++        None,
++        segmented(
++            t,
++            "spotdl overwrite",
++            "Existing files",
++            &overwrite_names,
++            overwrite_idx,
++            |el, i| {
++                let mode = SpotdlOverwrite::ALL[i];
++                el.on_press(move |app: &mut App| {
++                    app.send(Command::Set(Setting::Spotdl(SpotdlChoice::Overwrite(mode))));
++                })
++            },
++        ),
++    )
++    .with(&overwrite_names);
++
++    let threads_idx = SpotdlConfig::THREAD_CHOICES
++        .iter()
++        .position(|n| *n == cfg.threads)
++        .unwrap_or(2);
++    let thread_names = ["1", "2", "4", "8"];
++    let threads_row = entry(
++        t,
++        "Threads",
++        Some("Parallel downloads in phase 1"),
++        segmented(
++            t,
++            "spotdl threads",
++            "Threads",
++            &thread_names,
++            threads_idx,
++            |el, i| {
++                let threads = SpotdlConfig::THREAD_CHOICES[i];
++                el.on_press(move |app: &mut App| {
++                    app.send(Command::Set(Setting::Spotdl(SpotdlChoice::Threads(threads))));
++                })
++            },
++        ),
++    )
++    .with(&thread_names);
++
++    let fallback = cfg.audio_fallback;
++    let fallback_detail = Some("Try YouTube when YouTube Music has no match");
++    let fallback_row = Entry::new(
++        "YouTube fallback",
++        fallback_detail,
++        switch(t, "spotdl fallback", "YouTube fallback", fallback_detail, fallback)
++            .on_press(move |app: &mut App| {
++                app.send(Command::Set(Setting::Spotdl(SpotdlChoice::AudioFallback(!fallback))));
++            }),
++    );
++
++    let auto_retry = cfg.auto_retry_failed;
++    let retry_detail = Some("Retry failures single-threaded with YouTube Music + YouTube");
++    let retry_row = Entry::new(
++        "Auto-retry failed songs",
++        retry_detail,
++        switch(
++            t,
++            "spotdl auto retry",
++            "Auto-retry failed songs",
++            retry_detail,
++            auto_retry,
++        )
++        .on_press(move |app: &mut App| {
++            app.send(Command::Set(Setting::Spotdl(SpotdlChoice::AutoRetryFailed(!auto_retry))));
++        }),
++    );
++
++    let lrc = cfg.generate_lrc;
++    let lrc_detail = Some("Write .lrc files alongside downloaded songs");
++    let lrc_row = Entry::new(
++        "Save synced lyrics (.lrc)",
++        lrc_detail,
++        switch(t, "spotdl lrc", "Save synced lyrics (.lrc)", lrc_detail, lrc)
++            .on_press(move |app: &mut App| {
++                app.send(Command::Set(Setting::Spotdl(SpotdlChoice::GenerateLrc(!lrc))));
++            }),
++    );
++
++    let auto_add = cfg.auto_add_folder;
++    let auto_add_detail = Some("Automatically watch and scan the destination folder after downloads");
++    let auto_add_row = Entry::new(
++        "Add downloaded songs to Sung",
++        auto_add_detail,
++        switch(
++            t,
++            "spotdl auto add",
++            "Add downloaded songs to Sung",
++            auto_add_detail,
++            auto_add,
++        )
++        .on_press(move |app: &mut App| {
++            app.send(Command::Set(Setting::Spotdl(SpotdlChoice::AutoAddFolder(!auto_add))));
++        }),
++    );
++
++    vec![
++        folder_row,
++        preset_row,
++        format_row,
++        bitrate_row,
++        overwrite_row,
++        threads_row,
++        fallback_row,
++        retry_row,
++        lrc_row,
++        auto_add_row,
++    ]
++}
++
++#[cfg(test)]
++mod tests {
++    use sung_model::{ArtistRef, TrackId};
++
++    use super::*;
++
++    #[test]
++    fn query_for_track_formats_artist_and_title() {
++        let with_artist = Track {
++            id: TrackId("yt:abc".into()),
++            remote: "abc".into(),
++            source: Source::YouTube,
++            title: "Wake Me Up".into(),
++            artists: vec![ArtistRef {
++                id: None,
++                name: "Avicii".into(),
++            }],
++            album: None,
++            duration: None,
++            art: None,
++            explicit: false,
++        };
++        assert_eq!(query_for_track(&with_artist).as_ref(), "Avicii - Wake Me Up");
++
++        let no_artist = Track {
++            artists: Vec::new(),
++            ..with_artist
++        };
++        assert_eq!(query_for_track(&no_artist).as_ref(), "Wake Me Up");
++    }
++}
+diff --git a/crates/sung-app/src/tops.rs b/crates/sung-app/src/tops.rs
+index c028c97..12f4453 100644
+--- a/crates/sung-app/src/tops.rs
++++ b/crates/sung-app/src/tops.rs
+@@ -88,12 +88,13 @@ pub(crate) struct Last {
+ }
+ 
+ /// The kinds of thing in the library.
+-const TABS: [(Tab, &str); 5] = [
++const TABS: [(Tab, &str); 6] = [
+     (Tab::Playlists, "Playlists"),
+     (Tab::Songs, "Songs"),
+     (Tab::Albums, "Albums"),
+     (Tab::Artists, "Artists"),
+     (Tab::Genres, "Genres"),
++    (Tab::Downloads, "Downloads"),
+ ];
+ 
+ /// Those that are offered: genres only where there are files that say theirs.
+@@ -105,9 +106,9 @@ fn tabs(app: &App) -> Vec<(Tab, &'static str)> {
+ /// Whether the choice of the library stands on one line with its buttons in a pane this wide.
+ fn is_in_line(app: &App, width: f32) -> bool {
+     let more = if app.now.sources.files.genres {
+-        metrics::CHOICE
++        metrics::CHOICE * 2.0
+     } else {
+-        0.0
++        metrics::CHOICE
+     };
+     width >= metrics::CHOICE_IN_LINE + more
+ }
+@@ -153,6 +154,7 @@ pub(crate) fn head(app: &App) -> Head {
+             actions: vec![Action::SaveQueue],
+             ..named("Saved queues")
+         },
++        Page::Spotdl => named("Spotify Downloader"),
+         Page::Sound => named("Sound"),
+         Page::Settings => Head {
+             actions: vec![Action::Seek],
+diff --git a/crates/sung-model/src/command.rs b/crates/sung-model/src/command.rs
+index 418400d..18fffe8 100644
+--- a/crates/sung-model/src/command.rs
++++ b/crates/sung-model/src/command.rs
+@@ -535,4 +535,16 @@ pub enum Command {
+     /// Fetches the newest of the two libraries that read the online catalogue, which age with it. A
+     /// message says what came of it. [`Snapshot::renewing`](crate::Snapshot::renewing) until then.
+     Renew,
++    /// Download one or more Spotify URLs, `YouTubeURL|SpotifyURL` pairs, or search queries with
++    /// `spotdl`.
++    SpotdlDownload {
++        /// Queries to pass to `spotdl download`.
++        queries: Vec<Arc<str>>,
++    },
++    /// Retry any failed `spotdl` queries from the last run.
++    SpotdlRetryFailed,
++    /// Cancel the running `spotdl` download process.
++    SpotdlCancel,
++    /// Clear the `spotdl` session log, results, and failed queue.
++    SpotdlClear,
+ }
+diff --git a/crates/sung-model/src/lib.rs b/crates/sung-model/src/lib.rs
+index 8903f88..5e54b88 100644
+--- a/crates/sung-model/src/lib.rs
++++ b/crates/sung-model/src/lib.rs
+@@ -21,6 +21,7 @@ mod smart;
+ mod snapshot;
+ mod sound;
+ mod sources;
++mod spotdl;
+ mod stage;
+ mod table;
+ mod taste;
+@@ -61,6 +62,10 @@ pub use sound::{
+     Crossfeed, Edit as SongEdit, Fitted, Loudness, OwnTone, Room, Shape, Shaping, TONES, Tone,
+ };
+ pub use sources::{Cider, Files, Link, Listens, MusicFolder, Scan, Server, ServerFolder, Sources};
++pub use spotdl::{
++    SpotdlChoice, SpotdlConfig, SpotdlEntry, SpotdlEntryState, SpotdlFormat, SpotdlOverwrite,
++    SpotdlPhase, SpotdlPreset, SpotdlStatus, is_spotify_url,
++};
+ pub use stage::{Backdrop, MiniShape, Scene, Season, Staged, Staging};
+ pub use table::{Column, Columns, Known, Table, time_of};
+ pub use taste::{NotForMe, Unwanted};
+diff --git a/crates/sung-model/src/settings.rs b/crates/sung-model/src/settings.rs
+index f366f74..c525662 100644
+--- a/crates/sung-model/src/settings.rs
++++ b/crates/sung-model/src/settings.rs
+@@ -237,6 +237,8 @@ pub struct Settings {
+     pub desk: Desk,
+     /// How the page of what plays is set up, and what else there is to look at.
+     pub stage: Staging,
++    /// Preferences for downloading Spotify tracks/playlists with `spotdl`.
++    pub spotdl: crate::SpotdlConfig,
+ }
+ 
+ impl Default for Settings {
+@@ -282,6 +284,7 @@ impl Default for Settings {
+             welcomed: true,
+             desk: Desk::default(),
+             stage: Staging::default(),
++            spotdl: crate::SpotdlConfig::default(),
+         }
+     }
+ }
+@@ -374,6 +377,8 @@ pub enum Setting {
+     Desk(DeskChoice),
+     /// See [`Settings::stage`].
+     Stage(Staged),
++    /// See [`Settings::spotdl`].
++    Spotdl(crate::SpotdlChoice),
+ }
+ 
+ impl Settings {
+@@ -395,6 +400,10 @@ impl Settings {
+                 own: Arc::clone(&self.sound.own),
+                 ..Shaping::default()
+             },
++            spotdl: crate::SpotdlConfig {
++                folder: self.spotdl.folder.clone(),
++                ..crate::SpotdlConfig::default()
++            },
+             ..usual
+         }
+     }
+@@ -453,6 +462,7 @@ impl Settings {
+         self.home_hidden = titles(&self.home_hidden);
+         self.desk = self.desk.bounded();
+         self.stage = self.stage.bounded();
++        self.spotdl = self.spotdl.bounded();
+         if self.layouts.len() > Self::LAYOUTS {
+             let first = self.layouts.iter().take(Self::LAYOUTS);
+             self.layouts = Arc::new(
+@@ -522,6 +532,7 @@ impl Settings {
+             Setting::Welcomed(value) => self.welcomed = value,
+             Setting::Desk(choice) => self.desk.apply(choice),
+             Setting::Stage(choice) => self.stage.apply(choice),
++            Setting::Spotdl(choice) => self.spotdl.apply(choice),
+         }
+     }
+ 
+diff --git a/crates/sung-model/src/snapshot.rs b/crates/sung-model/src/snapshot.rs
+index 170c067..804c0c1 100644
+--- a/crates/sung-model/src/snapshot.rs
++++ b/crates/sung-model/src/snapshot.rs
+@@ -442,6 +442,8 @@ pub struct Snapshot {
+     pub own_colours: Option<OwnColours>,
+     /// [`Command::Renew`] is under way.
+     pub renewing: bool,
++    /// Live state of `spotdl` downloads.
++    pub spotdl: Arc<crate::SpotdlStatus>,
+ }
+ 
+ impl Snapshot {
+@@ -462,6 +464,7 @@ impl Snapshot {
+             && self.own_colours == other.own_colours
+             && Arc::ptr_eq(&self.kept_settings, &other.kept_settings)
+             && self.renewing == other.renewing
++            && Arc::ptr_eq(&self.spotdl, &other.spotdl)
+     }
+ 
+     /// Whether power is to be saved now: what only moves for show rests, and so does what costs
+diff --git a/crates/sung-model/src/spotdl.rs b/crates/sung-model/src/spotdl.rs
+new file mode 100644
+index 0000000..ffe2e39
+--- /dev/null
++++ b/crates/sung-model/src/spotdl.rs
+@@ -0,0 +1,457 @@
++//! Settings, commands and live status for downloading music with `spotdl`.
++
++use std::path::{Path, PathBuf};
++use std::sync::Arc;
++
++use serde::{Deserialize, Serialize};
++
++/// Audio container written by `spotdl`.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
++#[serde(rename_all = "lowercase")]
++pub enum SpotdlFormat {
++    /// MP3 (default, matches the user's existing library).
++    #[default]
++    Mp3,
++    /// M4A / AAC.
++    M4a,
++    /// OPUS.
++    Opus,
++    /// FLAC (lossless).
++    Flac,
++    /// OGG Vorbis.
++    Ogg,
++    /// WAV (uncompressed).
++    Wav,
++}
++
++impl SpotdlFormat {
++    /// Every format offered, in order.
++    pub const ALL: [Self; 6] = [
++        Self::Mp3,
++        Self::M4a,
++        Self::Opus,
++        Self::Flac,
++        Self::Ogg,
++        Self::Wav,
++    ];
++
++    /// The CLI argument and file extension.
++    pub const fn as_str(self) -> &'static str {
++        match self {
++            Self::Mp3 => "mp3",
++            Self::M4a => "m4a",
++            Self::Opus => "opus",
++            Self::Flac => "flac",
++            Self::Ogg => "ogg",
++            Self::Wav => "wav",
++        }
++    }
++
++    /// Short uppercase label for controls.
++    pub const fn label(self) -> &'static str {
++        match self {
++            Self::Mp3 => "MP3",
++            Self::M4a => "M4A",
++            Self::Opus => "OPUS",
++            Self::Flac => "FLAC",
++            Self::Ogg => "OGG",
++            Self::Wav => "WAV",
++        }
++    }
++}
++
++/// Folder and filename organization template passed to `spotdl --output`.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum SpotdlPreset {
++    /// `Artist/Year - Album/01 - Title.ext` (matches the existing Music folder layout).
++    #[default]
++    ArtistYearAlbum,
++    /// `Artist/Album/01 - Title.ext`.
++    ArtistAlbum,
++    /// `Artist/Title.ext`.
++    ArtistTitle,
++    /// `Year/Artist/Album/01 - Title.ext`.
++    YearArtistAlbum,
++    /// `Playlist/01 - Artists - Title.ext`.
++    PlaylistNumbered,
++}
++
++impl SpotdlPreset {
++    /// Every preset offered, in order.
++    pub const ALL: [Self; 5] = [
++        Self::ArtistYearAlbum,
++        Self::ArtistAlbum,
++        Self::ArtistTitle,
++        Self::YearArtistAlbum,
++        Self::PlaylistNumbered,
++    ];
++
++    /// Relative `spotdl --output` template.
++    pub const fn template(self) -> &'static str {
++        match self {
++            Self::ArtistYearAlbum => "{artist}/{year} - {album}/{track-number} - {title}.{output-ext}",
++            Self::ArtistAlbum => "{artist}/{album}/{track-number} - {title}.{output-ext}",
++            Self::ArtistTitle => "{artist}/{title}.{output-ext}",
++            Self::YearArtistAlbum => "{year}/{artist}/{album}/{track-number} - {title}.{output-ext}",
++            Self::PlaylistNumbered => "{list-name}/{list-position} - {artists} - {title}.{output-ext}",
++        }
++    }
++
++    /// Human-readable label for Settings and the downloader page.
++    pub const fn label(self) -> &'static str {
++        match self {
++            Self::ArtistYearAlbum => "Artist / Year - Album / Track",
++            Self::ArtistAlbum => "Artist / Album / Track",
++            Self::ArtistTitle => "Artist / Title",
++            Self::YearArtistAlbum => "Year / Artist / Album / Track",
++            Self::PlaylistNumbered => "Playlist / # - Artists - Title",
++        }
++    }
++
++    /// Short label for segmented controls.
++    pub const fn short_label(self) -> &'static str {
++        match self {
++            Self::ArtistYearAlbum => "Year-Album",
++            Self::ArtistAlbum => "Album",
++            Self::ArtistTitle => "Flat",
++            Self::YearArtistAlbum => "By Year",
++            Self::PlaylistNumbered => "Playlist",
++        }
++    }
++}
++
++/// How `spotdl` handles files that already exist.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
++#[serde(rename_all = "lowercase")]
++pub enum SpotdlOverwrite {
++    /// Skip existing tracks.
++    #[default]
++    Skip,
++    /// Update metadata only.
++    Metadata,
++    /// Re-download and overwrite.
++    Force,
++}
++
++impl SpotdlOverwrite {
++    /// Every overwrite mode offered, in order.
++    pub const ALL: [Self; 3] = [Self::Skip, Self::Metadata, Self::Force];
++
++    /// The CLI argument for `--overwrite`.
++    pub const fn as_str(self) -> &'static str {
++        match self {
++            Self::Skip => "skip",
++            Self::Metadata => "metadata",
++            Self::Force => "force",
++        }
++    }
++
++    /// Short display label.
++    pub const fn label(self) -> &'static str {
++        match self {
++            Self::Skip => "Skip",
++            Self::Metadata => "Metadata",
++            Self::Force => "Force",
++        }
++    }
++}
++
++/// Persistent preferences for `spotdl` downloads inside Sung.
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(default)]
++#[expect(
++    clippy::struct_excessive_bools,
++    reason = "each is an independent toggle on the downloader page"
++)]
++pub struct SpotdlConfig {
++    /// Destination music folder. `None` picks the auto-detected default.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub folder: Option<PathBuf>,
++    /// Output audio format.
++    pub format: SpotdlFormat,
++    /// Bitrate string passed to `--bitrate` (`auto`, `320k`, `256k`, `192k`, `128k`, `disable`).
++    pub bitrate: Arc<str>,
++    /// Folder layout template.
++    pub preset: SpotdlPreset,
++    /// Existing-file handling.
++    pub overwrite: SpotdlOverwrite,
++    /// Parallel download threads, 1 to 16.
++    pub threads: u8,
++    /// Maximum retries per song, 0 to 10.
++    pub max_retries: u8,
++    /// Fall back from YouTube Music to YouTube when matching fails.
++    pub audio_fallback: bool,
++    /// Retry failed songs once more single-threaded with YouTube Music + YouTube.
++    pub auto_retry_failed: bool,
++    /// Also generate synced `.lrc` lyrics files.
++    pub generate_lrc: bool,
++    /// Automatically add and scan the destination folder in Sung's library after downloads finish.
++    pub auto_add_folder: bool,
++}
++
++impl SpotdlConfig {
++    /// Allowed bitrate values in UI order.
++    pub const BITRATES: [&'static str; 5] = ["auto", "320k", "256k", "192k", "128k"];
++
++    /// Allowed thread counts in UI order.
++    pub const THREAD_CHOICES: [u8; 4] = [1, 2, 4, 8];
++
++    /// Builds the full `--output` template path under `root`.
++    pub fn output_pattern(&self, root: &Path) -> PathBuf {
++        root.join(self.preset.template())
++    }
++
++    /// Shows an example output file path under `root`.
++    pub fn preview_path(&self, root: &Path) -> String {
++        let sample = self
++            .preset
++            .template()
++            .replace("{artist}", "Avicii")
++            .replace("{artists}", "Avicii")
++            .replace("{year}", "2013")
++            .replace("{album}", "True")
++            .replace("{track-number}", "01")
++            .replace("{title}", "Wake Me Up")
++            .replace("{list-name}", "Road Trip")
++            .replace("{list-position}", "01")
++            .replace("{output-ext}", self.format.as_str());
++        root.join(sample).display().to_string()
++    }
++
++    /// Clamps persisted values into valid ranges.
++    #[must_use]
++    pub fn bounded(mut self) -> Self {
++        let valid_br = matches!(
++            &*self.bitrate,
++            "auto" | "320k" | "256k" | "192k" | "128k" | "disable"
++        );
++        if !valid_br {
++            self.bitrate = "auto".into();
++        }
++        self.threads = self.threads.clamp(1, 16);
++        self.max_retries = self.max_retries.min(10);
++        if self.folder.as_ref().is_some_and(|p| p.as_os_str().is_empty()) {
++            self.folder = None;
++        }
++        self
++    }
++
++    /// Applies one change.
++    pub fn apply(&mut self, choice: SpotdlChoice) {
++        match choice {
++            SpotdlChoice::Folder(folder) => {
++                self.folder = folder.filter(|p| !p.as_os_str().is_empty());
++            }
++            SpotdlChoice::Format(format) => self.format = format,
++            SpotdlChoice::Bitrate(bitrate) => {
++                let ok = matches!(
++                    &*bitrate,
++                    "auto" | "320k" | "256k" | "192k" | "128k" | "disable"
++                );
++                self.bitrate = if ok { bitrate } else { "auto".into() };
++            }
++            SpotdlChoice::Preset(preset) => self.preset = preset,
++            SpotdlChoice::Overwrite(overwrite) => self.overwrite = overwrite,
++            SpotdlChoice::Threads(threads) => self.threads = threads.clamp(1, 16),
++            SpotdlChoice::MaxRetries(retries) => self.max_retries = retries.min(10),
++            SpotdlChoice::AudioFallback(on) => self.audio_fallback = on,
++            SpotdlChoice::AutoRetryFailed(on) => self.auto_retry_failed = on,
++            SpotdlChoice::GenerateLrc(on) => self.generate_lrc = on,
++            SpotdlChoice::AutoAddFolder(on) => self.auto_add_folder = on,
++        }
++    }
++}
++
++impl Default for SpotdlConfig {
++    fn default() -> Self {
++        Self {
++            folder: None,
++            format: SpotdlFormat::Mp3,
++            bitrate: "auto".into(),
++            preset: SpotdlPreset::ArtistYearAlbum,
++            overwrite: SpotdlOverwrite::Skip,
++            threads: 4,
++            max_retries: 3,
++            audio_fallback: true,
++            auto_retry_failed: true,
++            generate_lrc: false,
++            auto_add_folder: true,
++        }
++    }
++}
++
++/// One change to [`SpotdlConfig`].
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum SpotdlChoice {
++    /// Destination music folder (`None` uses the auto-detected default).
++    Folder(Option<PathBuf>),
++    /// Output audio format.
++    Format(SpotdlFormat),
++    /// Bitrate string (`auto`, `320k`, `256k`, `192k`, `128k`, `disable`).
++    Bitrate(Arc<str>),
++    /// Folder organization preset.
++    Preset(SpotdlPreset),
++    /// Existing-file handling.
++    Overwrite(SpotdlOverwrite),
++    /// Parallel download threads.
++    Threads(u8),
++    /// Retry attempts per song.
++    MaxRetries(u8),
++    /// Fall back to YouTube when YouTube Music fails.
++    AudioFallback(bool),
++    /// Automatically run single-threaded retry phase for failed songs.
++    AutoRetryFailed(bool),
++    /// Generate synced `.lrc` lyrics.
++    GenerateLrc(bool),
++    /// Add and scan the folder in Sung's library once downloads finish.
++    AutoAddFolder(bool),
++}
++
++/// Current phase of the `spotdl` worker.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum SpotdlPhase {
++    /// Nothing running.
++    #[default]
++    Idle,
++    /// Primary download run in progress.
++    Running,
++    /// Retrying failed songs single-threaded.
++    Retrying,
++}
++
++impl SpotdlPhase {
++    /// Whether a download is currently active.
++    pub const fn is_busy(self) -> bool {
++        !matches!(self, Self::Idle)
++    }
++}
++
++/// Outcome for one parsed track line.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum SpotdlEntryState {
++    /// Downloaded successfully.
++    Done,
++    /// Already present, skipped.
++    Skipped,
++    /// Failed to download.
++    Failed,
++}
++
++/// One parsed track entry in the live session list.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct SpotdlEntry {
++    /// Song title / message parsed from `spotdl` output.
++    pub label: Arc<str>,
++    /// Outcome.
++    pub state: SpotdlEntryState,
++    /// Associated Spotify URL or search query, when known.
++    pub query: Option<Arc<str>>,
++}
++
++/// Live state of `spotdl` integration exposed in [`Snapshot`](crate::Snapshot).
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct SpotdlStatus {
++    /// Whether a `spotdl` executable was found.
++    pub available: bool,
++    /// Resolved path of `spotdl`, if found.
++    pub binary: Option<PathBuf>,
++    /// Auto-detected default music destination folder.
++    pub default_folder: PathBuf,
++    /// Current worker phase.
++    pub phase: SpotdlPhase,
++    /// Query currently running, if any.
++    pub active_query: Option<Arc<str>>,
++    /// Most recent progress/output line.
++    pub last_line: Arc<str>,
++    /// Songs downloaded in the current/last run.
++    pub done: usize,
++    /// Songs skipped in the current/last run.
++    pub skipped: usize,
++    /// Songs failed in the current/last run.
++    pub failed: usize,
++    /// Bounded list of parsed track results.
++    pub entries: Arc<[SpotdlEntry]>,
++    /// Bounded list of failed queries ready for one-click retry.
++    pub failed_queries: Arc<[Arc<str>]>,
++    /// Bounded tail of raw output lines.
++    pub log: Arc<[Arc<str>]>,
++}
++
++impl SpotdlStatus {
++    /// Maximum track rows kept in memory.
++    pub const ENTRIES: usize = 100;
++    /// Maximum failed queries kept for retry.
++    pub const FAILED: usize = 50;
++    /// Maximum raw log lines kept in memory.
++    pub const LOG: usize = 120;
++
++    /// Returns the effective destination folder for `config`.
++    pub fn destination<'a>(&'a self, config: &'a SpotdlConfig) -> &'a Path {
++        config.folder.as_deref().unwrap_or(&self.default_folder)
++    }
++}
++
++/// Whether `text` looks like a Spotify URL or URI that `spotdl` handles.
++pub fn is_spotify_url(text: &str) -> bool {
++    let trimmed = text.trim();
++    if trimmed.is_empty() || trimmed.len() > 2_048 || trimmed.contains(char::is_whitespace) {
++        return false;
++    }
++    let lower = trimmed.to_ascii_lowercase();
++    if let Some(rest) = lower.strip_prefix("spotify:") {
++        return ["track:", "album:", "playlist:", "artist:", "episode:", "show:"]
++            .iter()
++            .any(|prefix| rest.starts_with(prefix) && rest.len() > prefix.len());
++    }
++    let rest = lower
++        .strip_prefix("https://")
++        .or_else(|| lower.strip_prefix("http://"))
++        .unwrap_or(&lower);
++    let Some((host, path)) = rest.split_once('/') else {
++        return false;
++    };
++    matches!(host, "open.spotify.com" | "www.open.spotify.com" | "spotify.link")
++        && !path.is_empty()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn default_preset_matches_artist_year_album_format() {
++        let cfg = SpotdlConfig::default();
++        assert_eq!(cfg.format, SpotdlFormat::Mp3);
++        assert_eq!(
++            cfg.preset.template(),
++            "{artist}/{year} - {album}/{track-number} - {title}.{output-ext}"
++        );
++        let preview = cfg.preview_path(Path::new("/music"));
++        assert_eq!(preview, "/music/Avicii/2013 - True/01 - Wake Me Up.mp3");
++    }
++
++    #[test]
++    fn recognizes_spotify_urls_and_uris() {
++        for url in [
++            "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
++            "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc",
++            "http://open.spotify.com/album/4aawyAB9vmqN3uQ7FjRGTy",
++            "open.spotify.com/artist/1vCWHaC5f2uS3yhpwWbIA6",
++            "spotify:track:4cOdK2wGLETKBW3PvgPWqT",
++            "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M",
++        ] {
++            assert!(is_spotify_url(url), "expected spotify url: {url}");
++        }
++        for other in [
++            "",
++            "Blinding Lights",
++            "https://open.spotify.com",
++            "https://youtube.com/watch?v=dQw4w9WgXcQ",
++            "spotify:",
++            "spotify:track:",
++        ] {
++            assert!(!is_spotify_url(other), "expected non-spotify: {other}");
++        }
++    }
++}
+diff --git a/crates/sung-state/src/core.rs b/crates/sung-state/src/core.rs
+index fb98467..da60c3d 100644
+--- a/crates/sung-state/src/core.rs
++++ b/crates/sung-state/src/core.rs
+@@ -42,6 +42,7 @@ use crate::renew::{self, Renewal};
+ use crate::reporting::Progress;
+ use crate::server::{self as music_server, Server};
+ use crate::sleep::{Now, Timer};
++use crate::spotdl::{self, Spotdl};
+ use crate::undo::{Change, Undo};
+ use crate::videos::{self, Videos};
+ use crate::words::{self, Found, Words};
+@@ -110,6 +111,8 @@ pub(crate) enum Message {
+     Renewed(Result<renew::Renewed, String>),
+     /// By the search for music files.
+     Files(local::Event),
++    /// By the spotDL downloader.
++    Spotdl(spotdl::Event),
+     /// Songs like the last one.
+     Radio(u64, radio::Answer),
+     /// The desktop may have other colours.
+@@ -169,6 +172,7 @@ pub(crate) struct Crew {
+     pub(crate) errands: Errands,
+     pub(crate) renewal: Renewal,
+     pub(crate) local: Local,
++    pub(crate) spotdl: Spotdl,
+     pub(crate) films: Films,
+     pub(crate) videos: Videos,
+     pub(crate) palette: Palette,
+@@ -205,6 +209,7 @@ pub(crate) struct Core {
+     errands: Errands,
+     renewal: Renewal,
+     local: Local,
++    spotdl: Spotdl,
+     films: Films,
+     videos: Videos,
+     palette: Palette,
+@@ -252,6 +257,7 @@ impl Core {
+             errands,
+             renewal,
+             local,
++            spotdl,
+             films,
+             videos,
+             palette,
+@@ -281,6 +287,7 @@ impl Core {
+             settings: Arc::new(saved.settings),
+             // As it is on the disk, so it is not written there again.
+             queue: Arc::new(queue.view()),
++            spotdl: Arc::clone(spotdl.view()),
+             ..Snapshot::default()
+         };
+         let mut core = Self {
+@@ -303,6 +310,7 @@ impl Core {
+             errands,
+             renewal,
+             local,
++            spotdl,
+             films,
+             videos,
+             palette,
+@@ -385,6 +393,32 @@ impl Core {
+             Message::Errand(done) => self.errand(done),
+             Message::Renewed(done) => self.renewed(done),
+             Message::Files(event) => self.files(event),
++            Message::Spotdl(event) => {
++                let auto_add = self.view.settings.spotdl.auto_add_folder;
++                let ended = self.spotdl.event(event, auto_add);
++                if let Some((text, problem)) = ended.notice {
++                    let kind = if problem {
++                        NoticeKind::Problem
++                    } else {
++                        NoticeKind::Done
++                    };
++                    self.notices.say(kind, text);
++                }
++                if let Some(folder) = ended.add_folder {
++                    let known = self
++                        .view
++                        .sources
++                        .files
++                        .folders
++                        .iter()
++                        .any(|f| f.path.as_ref() == folder.as_path());
++                    if known {
++                        self.local.look(false);
++                    } else {
++                        self.local.add(vec![folder]);
++                    }
++                }
++            }
+             Message::Radio(number, answer) => self.radio_arrived(number, answer),
+             Message::Words(number, found) => {
+                 let online = self.view.settings.online_lyrics;
+@@ -1381,6 +1415,10 @@ impl Core {
+         self.view.desktop_colour = self.palette.colour();
+         self.view.own_colours = self.palette.written();
+         self.view.renewing = self.renewal.is_under_way();
++        self.spotdl.refresh_default_folder(&self.view.sources.files);
++        if !Arc::ptr_eq(&self.view.spotdl, self.spotdl.view()) {
++            self.view.spotdl = Arc::clone(self.spotdl.view());
++        }
+         let scan = self.local.scan();
+         let sources = &self.view.sources;
+         if sources.cider != *self.cider.view()
+diff --git a/crates/sung-state/src/core/library.rs b/crates/sung-state/src/core/library.rs
+index d3a9b61..2c95f5d 100644
+--- a/crates/sung-state/src/core/library.rs
++++ b/crates/sung-state/src/core/library.rs
+@@ -321,6 +321,34 @@ impl Core {
+                 let begun = self.renewal.begin();
+                 self.refuse(begun);
+             }
++            Command::SpotdlDownload { queries } => {
++                let cfg = self.view.settings.spotdl.clone();
++                match self.spotdl.start(queries, cfg) {
++                    Ok(msg) => {
++                        self.notices.say(NoticeKind::Done, msg);
++                    }
++                    Err(err) => {
++                        self.notices.say(NoticeKind::Problem, err);
++                    }
++                }
++            }
++            Command::SpotdlRetryFailed => {
++                let cfg = self.view.settings.spotdl.clone();
++                match self.spotdl.retry_failed(cfg) {
++                    Ok(msg) => {
++                        self.notices.say(NoticeKind::Done, msg);
++                    }
++                    Err(err) => {
++                        self.notices.say(NoticeKind::Problem, err);
++                    }
++                }
++            }
++            Command::SpotdlCancel => {
++                self.spotdl.cancel();
++            }
++            Command::SpotdlClear => {
++                self.spotdl.clear();
++            }
+             Command::PlayLink(id) => self.play_link(&id, false),
+             Command::PlayFound { words, queue } => self.play_found(&words, queue),
+             Command::AddFolder(path) => self.local.add(vec![path]),
+diff --git a/crates/sung-state/src/engine.rs b/crates/sung-state/src/engine.rs
+index a903e23..10a7323 100644
+--- a/crates/sung-state/src/engine.rs
++++ b/crates/sung-state/src/engine.rs
+@@ -36,6 +36,7 @@ use crate::player::Player;
+ use crate::radio::Radio;
+ use crate::renew::{self, Libraries, Renewal};
+ use crate::server::Server;
++use crate::spotdl::Spotdl;
+ use crate::stages::stage;
+ use crate::videos::{self, Videos};
+ use crate::words::Words;
+@@ -307,6 +308,7 @@ impl Engine {
+                 &saved.files,
+                 saved.settings.watch_folders,
+             ),
++            spotdl: Spotdl::new(paths.cache.join("spotdl"), inbox.clone(), &saved.files),
+             films,
+             videos,
+             palette: Palette::new(palette, written, inbox.clone()),
+diff --git a/crates/sung-state/src/lib.rs b/crates/sung-state/src/lib.rs
+index 23505f1..4d204ac 100644
+--- a/crates/sung-state/src/lib.rs
++++ b/crates/sung-state/src/lib.rs
+@@ -50,6 +50,7 @@ mod reporting;
+ mod server;
+ mod shaping;
+ mod sleep;
++mod spotdl;
+ mod stages;
+ mod undo;
+ mod videos;
+diff --git a/crates/sung-state/src/spotdl.rs b/crates/sung-state/src/spotdl.rs
+new file mode 100644
+index 0000000..ac16bfd
+--- /dev/null
++++ b/crates/sung-state/src/spotdl.rs
+@@ -0,0 +1,1004 @@
++//! Background runner for `spotdl` downloads inside Sung.
++//!
++//! Runs at most one `spotdl` invocation at a time on a worker thread owned by [`Jobs`].
++//! Dropping or cancelling signals [`Stop`] and terminates the child process group before joining.
++
++use std::collections::VecDeque;
++use std::fs;
++use std::io::{BufRead, BufReader};
++use std::path::{Path, PathBuf};
++use std::sync::Arc;
++use std::sync::mpsc::Sender;
++use std::time::{Duration, Instant};
++
++use parking_lot::Mutex;
++use sung_model::{
++    Files, SpotdlConfig, SpotdlEntry, SpotdlEntryState, SpotdlPhase, SpotdlStatus,
++};
++use sung_process::{Killer, Program, Stop};
++
++use crate::core::Message;
++use crate::jobs::Jobs;
++
++/// How long to wait between live progress snapshots pushed to the UI.
++const UPDATE_EVERY: Duration = Duration::from_millis(150);
++/// How long to wait for `spotdl` to exit after EOF before killing/checking.
++const FINISH_WAIT: Duration = Duration::from_secs(5);
++/// Maximum queries per single invocation.
++const MAX_QUERIES: usize = 64;
++/// Maximum queued download batches waiting behind the active run.
++const MAX_PENDING: usize = 32;
++
++/// Events sent from the worker thread back to [`Core`](crate::core::Core).
++#[derive(Debug)]
++pub(crate) enum Event {
++    /// Progress update during a run.
++    Progress {
++        run: u64,
++        phase: SpotdlPhase,
++        active_query: Option<Arc<str>>,
++        last_line: Arc<str>,
++        done: usize,
++        skipped: usize,
++        failed: usize,
++        entries: Arc<[SpotdlEntry]>,
++        failed_queries: Arc<[Arc<str>]>,
++        log: Arc<[Arc<str>]>,
++    },
++    /// Run finished (successfully, with failures, or cancelled).
++    Finished {
++        run: u64,
++        destination: PathBuf,
++        cancelled: bool,
++        done: usize,
++        skipped: usize,
++        failed: usize,
++        entries: Arc<[SpotdlEntry]>,
++        failed_queries: Arc<[Arc<str>]>,
++        log: Arc<[Arc<str>]>,
++        error: Option<String>,
++    },
++}
++
++/// Active job handle, cancelled automatically on drop before `jobs` joins.
++#[derive(Debug)]
++struct Running {
++    stop: Stop,
++    killer: Arc<Mutex<Option<Killer>>>,
++}
++
++impl Running {
++    fn new() -> Self {
++        Self {
++            stop: Stop::new(),
++            killer: Arc::new(Mutex::new(None)),
++        }
++    }
++
++    fn cancel(&self) {
++        self.stop.stop();
++        if let Some(killer) = self.killer.lock().as_ref() {
++            killer.kill();
++        }
++    }
++}
++
++impl Drop for Running {
++    fn drop(&mut self) {
++        self.cancel();
++    }
++}
++
++/// What the engine does after a run completes.
++#[derive(Debug, Default)]
++pub(crate) struct Ended {
++    /// Folder to add/rescan in Sung's library, if any new songs were downloaded.
++    pub(crate) add_folder: Option<PathBuf>,
++    /// Notice text and whether it signals a problem.
++    pub(crate) notice: Option<(String, bool)>,
++}
++
++/// Owns the `spotdl` worker thread and live [`SpotdlStatus`].
++#[derive(Debug)]
++pub(crate) struct Spotdl {
++    cache_dir: PathBuf,
++    inbox: Sender<Message>,
++    view: Arc<SpotdlStatus>,
++    run_id: u64,
++    pending: VecDeque<(Vec<Arc<str>>, SpotdlConfig)>,
++    /// Dropped before `jobs` so cancelling kills `spotdl` before joining the thread.
++    running: Option<Running>,
++    jobs: Jobs,
++}
++
++impl Spotdl {
++    /// Initializes status and discovers `spotdl` and default destination folder.
++    pub(crate) fn new(cache_dir: PathBuf, inbox: Sender<Message>, files: &Files) -> Self {
++        let binary = find_spotdl_binary();
++        let default_folder = resolve_default_folder(files);
++        let view = Arc::new(SpotdlStatus {
++            available: binary.is_some(),
++            binary,
++            default_folder,
++            ..SpotdlStatus::default()
++        });
++        Self {
++            cache_dir,
++            inbox,
++            view,
++            run_id: 0,
++            pending: VecDeque::new(),
++            running: None,
++            jobs: Jobs::default(),
++        }
++    }
++
++    pub(crate) fn view(&self) -> &Arc<SpotdlStatus> {
++        &self.view
++    }
++
++    /// Updates the fallback folder when the user's configured music folders change.
++    pub(crate) fn refresh_default_folder(&mut self, files: &Files) {
++        let folder = resolve_default_folder(files);
++        if self.view.default_folder != folder {
++            let mut next = (*self.view).clone();
++            next.default_folder = folder;
++            self.view = Arc::new(next);
++        }
++    }
++
++    /// Starts downloading `queries` with the given `config`, or queues them behind the active run.
++    pub(crate) fn start(
++        &mut self,
++        queries: Vec<Arc<str>>,
++        config: SpotdlConfig,
++    ) -> Result<String, String> {
++        let cleaned: Vec<String> = queries
++            .into_iter()
++            .flat_map(|q| {
++                q.lines()
++                    .map(normalize_query)
++                    .filter(|s| !s.is_empty())
++                    .collect::<Vec<_>>()
++            })
++            .take(MAX_QUERIES)
++            .collect();
++        if cleaned.is_empty() {
++            return Err("Enter a Spotify URL or song search query first.".to_owned());
++        }
++
++        if self.running.is_some() {
++            if self.pending.len() >= MAX_PENDING {
++                return Err("Download queue is full. Wait for current downloads to finish.".to_owned());
++            }
++            let notice = if cleaned.len() == 1 {
++                format!("Queued \"{}\" for download ({} waiting)", cleaned[0], self.pending.len() + 1)
++            } else {
++                format!("Queued {} items for download ({} waiting)", cleaned.len(), self.pending.len() + 1)
++            };
++            self.pending
++                .push_back((cleaned.into_iter().map(Arc::from).collect(), config));
++            return Ok(notice);
++        }
++
++        let start_notice = if cleaned.len() == 1 {
++            format!("Downloading \"{}\"…", cleaned[0])
++        } else {
++            format!("Downloading {} items…", cleaned.len())
++        };
++        self.launch(cleaned, config)?;
++        Ok(start_notice)
++    }
++
++    fn launch(&mut self, cleaned: Vec<String>, config: SpotdlConfig) -> Result<(), String> {
++        let binary = find_spotdl_binary()
++            .ok_or_else(|| "spotdl is not installed or could not be found.".to_owned())?;
++        let destination = config
++            .folder
++            .clone()
++            .unwrap_or_else(|| self.view.default_folder.clone());
++        validate_destination(&destination)?;
++        fs::create_dir_all(&destination)
++            .map_err(|err| format!("Could not create download folder: {err}"))?;
++
++        self.run_id += 1;
++        let run = self.run_id;
++        let running = Running::new();
++        let stop = running.stop.clone();
++        let killer_slot = Arc::clone(&running.killer);
++        let inbox = self.inbox.clone();
++        let errors_file = self.cache_dir.join("spotdl-errors.txt");
++        let active_query = cleaned.first().map(|s| Arc::from(s.as_str()));
++
++        let mut next = (*self.view).clone();
++        next.available = true;
++        next.binary = Some(binary.clone());
++        next.phase = SpotdlPhase::Running;
++        next.active_query = active_query.clone();
++        next.last_line = format!("Starting spotDL ({} item{})…", cleaned.len(), if cleaned.len() == 1 { "" } else { "s" }).into();
++        next.done = 0;
++        next.skipped = 0;
++        next.failed = 0;
++        next.entries = Arc::default();
++        next.failed_queries = Arc::default();
++        next.log = Arc::default();
++        self.view = Arc::new(next);
++
++        self.running = Some(running);
++        let spawned = self.jobs.start(move || {
++            run_worker(
++                run,
++                binary,
++                cleaned,
++                destination,
++                config,
++                errors_file,
++                stop,
++                killer_slot,
++                inbox,
++                active_query,
++            );
++        });
++        if let Err(err) = spawned {
++            self.running = None;
++            let mut failed = (*self.view).clone();
++            failed.phase = SpotdlPhase::Idle;
++            failed.active_query = None;
++            failed.last_line = format!("Could not start worker: {err}").into();
++            self.view = Arc::new(failed);
++            return Err(format!("Could not start spotDL worker: {err}"));
++        }
++        Ok(())
++    }
++
++    /// Retries the failed queries from the previous run.
++    pub(crate) fn retry_failed(&mut self, config: SpotdlConfig) -> Result<String, String> {
++        let failed: Vec<Arc<str>> = self.view.failed_queries.iter().cloned().collect();
++        if failed.is_empty() {
++            return Err("No failed songs to retry.".to_owned());
++        }
++        self.start(failed, config)
++    }
++
++    /// Cancels the active download and clears queued downloads.
++    pub(crate) fn cancel(&mut self) -> bool {
++        self.pending.clear();
++        if let Some(running) = self.running.take() {
++            running.cancel();
++            let mut next = (*self.view).clone();
++            next.phase = SpotdlPhase::Idle;
++            next.active_query = None;
++            next.last_line = "Cancelling…".into();
++            self.view = Arc::new(next);
++            return true;
++        }
++        false
++    }
++
++    /// Clears the completed log, track rows, and failed list.
++    pub(crate) fn clear(&mut self) {
++        if self.running.is_some() {
++            return;
++        }
++        let mut next = (*self.view).clone();
++        next.last_line = Arc::default();
++        next.active_query = None;
++        next.done = 0;
++        next.skipped = 0;
++        next.failed = 0;
++        next.entries = Arc::default();
++        next.failed_queries = Arc::default();
++        next.log = Arc::default();
++        self.view = Arc::new(next);
++    }
++
++    /// Handles a worker event and returns follow-up actions when finished.
++    pub(crate) fn event(&mut self, event: Event, auto_add_folder: bool) -> Ended {
++        match event {
++            Event::Progress {
++                run,
++                phase,
++                active_query,
++                last_line,
++                done,
++                skipped,
++                failed,
++                entries,
++                failed_queries,
++                log,
++            } if run == self.run_id && self.running.is_some() => {
++                let mut next = (*self.view).clone();
++                next.phase = phase;
++                next.active_query = active_query;
++                next.last_line = last_line;
++                next.done = done;
++                next.skipped = skipped;
++                next.failed = failed;
++                next.entries = entries;
++                next.failed_queries = failed_queries;
++                next.log = log;
++                self.view = Arc::new(next);
++                Ended::default()
++            }
++            Event::Finished {
++                run,
++                destination,
++                cancelled,
++                done,
++                skipped,
++                failed,
++                entries,
++                failed_queries,
++                log,
++                error,
++            } if run == self.run_id => {
++                self.running = None;
++                let mut next = (*self.view).clone();
++                next.phase = SpotdlPhase::Idle;
++                next.active_query = None;
++                next.done = done;
++                next.skipped = skipped;
++                next.failed = failed;
++                next.entries = entries;
++                next.failed_queries = failed_queries;
++                next.log = log;
++                let notice = if cancelled {
++                    next.last_line = "Cancelled.".into();
++                    Some(("spotDL download cancelled".to_owned(), false))
++                } else if let Some(err) = error {
++                    next.last_line = err.clone().into();
++                    Some((err, true))
++                } else {
++                    let summary = format_summary(done, skipped, failed);
++                    next.last_line = summary.clone().into();
++                    Some((summary, failed > 0 && done == 0 && skipped == 0))
++                };
++                self.view = Arc::new(next);
++                let add_folder = (!cancelled && done > 0 && auto_add_folder).then_some(destination);
++                if !cancelled {
++                    while let Some((queued, cfg)) = self.pending.pop_front() {
++                        let list: Vec<String> = queued.into_iter().map(|q| q.to_string()).collect();
++                        if self.launch(list, cfg).is_ok() {
++                            break;
++                        }
++                    }
++                }
++                Ended { add_folder, notice }
++            }
++            _ => Ended::default(),
++        }
++    }
++}
++
++#[expect(
++    clippy::too_many_arguments,
++    reason = "worker receives run parameters directly across thread boundary"
++)]
++fn run_worker(
++    run: u64,
++    binary: PathBuf,
++    queries: Vec<String>,
++    destination: PathBuf,
++    config: SpotdlConfig,
++    errors_file: PathBuf,
++    stop: Stop,
++    killer_slot: Arc<Mutex<Option<Killer>>>,
++    inbox: Sender<Message>,
++    active_query: Option<Arc<str>>,
++) {
++    let mut state = RunState::default();
++    if let Some(parent) = errors_file.parent() {
++        let _ = fs::create_dir_all(parent);
++    }
++    let _ = fs::remove_file(&errors_file);
++
++    let phase1_args = build_args(&queries, &destination, &config, &errors_file, false);
++    let mut phase1_error = None;
++    let mut failed_queries = Vec::<String>::new();
++
++    match run_once(
++        run,
++        SpotdlPhase::Running,
++        &binary,
++        &phase1_args,
++        &stop,
++        &killer_slot,
++        &inbox,
++        &active_query,
++        &mut state,
++    ) {
++        Ok(exit_ok) => {
++            failed_queries = read_errors_file(&errors_file);
++            if !exit_ok && failed_queries.is_empty() && state.done == 0 && state.skipped == 0 && !stop.is_stopped() {
++                phase1_error = Some(state.last_error_hint());
++            }
++        }
++        Err(err) => {
++            phase1_error = Some(err);
++        }
++    }
++
++    // Optional Phase 2: single-threaded retry with YouTube Music + YouTube fallback.
++    if !stop.is_stopped()
++        && config.auto_retry_failed
++        && !failed_queries.is_empty()
++    {
++        let _ = fs::remove_file(&errors_file);
++        state.push_log(format!(
++            "Retrying {} failed song{} single-threaded…",
++            failed_queries.len(),
++            if failed_queries.len() == 1 { "" } else { "s" }
++        ));
++        let retry_args = build_args(&failed_queries, &destination, &config, &errors_file, true);
++        let retry_active = failed_queries.first().map(|s| Arc::from(s.as_str()));
++        let _ = run_once(
++            run,
++            SpotdlPhase::Retrying,
++            &binary,
++            &retry_args,
++            &stop,
++            &killer_slot,
++            &inbox,
++            &retry_active,
++            &mut state,
++        );
++        failed_queries = read_errors_file(&errors_file);
++    }
++
++    let _ = fs::remove_file(&errors_file);
++    *killer_slot.lock() = None;
++
++    // Record remaining failed queries as entries if not already shown.
++    state.failed_queries = failed_queries
++        .into_iter()
++        .take(SpotdlStatus::FAILED)
++        .map(Arc::from)
++        .collect();
++    state.failed = state.failed_queries.len().max(state.failed_lines);
++
++    let _ = inbox.send(Message::Spotdl(Event::Finished {
++        run,
++        destination,
++        cancelled: stop.is_stopped(),
++        done: state.done,
++        skipped: state.skipped,
++        failed: state.failed,
++        entries: state.entries_arc(),
++        failed_queries: state.failed_queries_arc(),
++        log: state.log_arc(),
++        error: phase1_error,
++    }));
++}
++
++#[expect(
++    clippy::too_many_arguments,
++    reason = "shares worker cancellation and streaming channels"
++)]
++fn run_once(
++    run: u64,
++    phase: SpotdlPhase,
++    binary: &Path,
++    args: &[String],
++    stop: &Stop,
++    killer_slot: &Arc<Mutex<Option<Killer>>>,
++    inbox: &Sender<Message>,
++    active_query: &Option<Arc<str>>,
++    state: &mut RunState,
++) -> Result<bool, String> {
++    let mut program = Program::new(binary)
++        .args(args)
++        .env("PYTHONUNBUFFERED", "1")
++        .env("NO_COLOR", "1")
++        .env("TERM", "dumb");
++    if let Some(ffmpeg) = find_ffmpeg_binary() {
++        program = program.arg("--ffmpeg").arg(ffmpeg);
++    }
++
++    let mut running = program
++        .spawn()
++        .map_err(|err| format!("Could not start spotdl: {err}"))?;
++    *killer_slot.lock() = Some(running.killer());
++
++    let Some(output) = running.take_output() else {
++        return Err("Could not read spotdl output.".to_owned());
++    };
++
++    let mut reader = BufReader::new(output);
++    let mut buf = Vec::new();
++    let mut last_push = Instant::now();
++
++    loop {
++        if stop.is_stopped() {
++            running.killer().kill();
++            break;
++        }
++        buf.clear();
++        match read_line_or_cr(&mut reader, &mut buf) {
++            Ok(0) => break,
++            Ok(_) => {
++                let raw = String::from_utf8_lossy(&buf);
++                let line = strip_ansi(&raw).trim().to_owned();
++                if line.is_empty() {
++                    continue;
++                }
++                state.ingest_line(&line);
++                if last_push.elapsed() >= UPDATE_EVERY {
++                    last_push = Instant::now();
++                    send_progress(run, phase, active_query, state, inbox);
++                }
++            }
++            Err(_) => break,
++        }
++    }
++
++    let exit_ok = if stop.is_stopped() {
++        false
++    } else {
++        running.wait(FINISH_WAIT).unwrap_or(false)
++    };
++    let stderr_tail = strip_ansi(&running.last_words());
++    for line in stderr_tail.lines().map(str::trim).filter(|l| !l.is_empty()) {
++        if state.log.back().map(AsRef::as_ref) != Some(line) {
++            state.ingest_line(line);
++        }
++    }
++    *killer_slot.lock() = None;
++    send_progress(run, phase, active_query, state, inbox);
++    Ok(exit_ok)
++}
++
++fn send_progress(
++    run: u64,
++    phase: SpotdlPhase,
++    active_query: &Option<Arc<str>>,
++    state: &RunState,
++    inbox: &Sender<Message>,
++) {
++    let failed = state.failed_queries.len().max(state.failed_lines);
++    let _ = inbox.send(Message::Spotdl(Event::Progress {
++        run,
++        phase,
++        active_query: active_query.clone(),
++        last_line: state.last_line.clone(),
++        done: state.done,
++        skipped: state.skipped,
++        failed,
++        entries: state.entries_arc(),
++        failed_queries: state.failed_queries_arc(),
++        log: state.log_arc(),
++    }));
++}
++
++#[derive(Default)]
++struct RunState {
++    done: usize,
++    skipped: usize,
++    failed: usize,
++    failed_lines: usize,
++    last_line: Arc<str>,
++    entries: VecDeque<SpotdlEntry>,
++    failed_queries: Vec<Arc<str>>,
++    log: VecDeque<Arc<str>>,
++}
++
++impl RunState {
++    fn ingest_line(&mut self, line: &str) {
++        self.push_log(line.to_owned());
++        if let Some(label) = parse_downloaded(line) {
++            self.done += 1;
++            self.push_entry(label, SpotdlEntryState::Done, None);
++        } else if let Some(label) = parse_skipped(line) {
++            self.skipped += 1;
++            self.push_entry(label, SpotdlEntryState::Skipped, None);
++        } else if is_error_line(line) {
++            self.failed_lines += 1;
++            self.push_entry(line.to_owned(), SpotdlEntryState::Failed, None);
++        }
++    }
++
++    fn push_log(&mut self, line: String) {
++        let arc: Arc<str> = line.into();
++        self.last_line = Arc::clone(&arc);
++        if self.log.len() >= SpotdlStatus::LOG {
++            self.log.pop_front();
++        }
++        self.log.push_back(arc);
++    }
++
++    fn push_entry(&mut self, label: String, state: SpotdlEntryState, query: Option<Arc<str>>) {
++        if self.entries.len() >= SpotdlStatus::ENTRIES {
++            self.entries.pop_front();
++        }
++        self.entries.push_back(SpotdlEntry {
++            label: label.into(),
++            state,
++            query,
++        });
++    }
++
++    fn entries_arc(&self) -> Arc<[SpotdlEntry]> {
++        self.entries.iter().cloned().collect()
++    }
++
++    fn failed_queries_arc(&self) -> Arc<[Arc<str>]> {
++        self.failed_queries.iter().cloned().collect()
++    }
++
++    fn log_arc(&self) -> Arc<[Arc<str>]> {
++        self.log.iter().cloned().collect()
++    }
++
++    fn last_error_hint(&self) -> String {
++        self.log
++            .iter()
++            .rev()
++            .find(|line| is_error_line(line))
++            .map_or_else(
++                || "spotDL exited with an error. Check the output log.".to_owned(),
++                |line| line.to_string(),
++            )
++    }
++}
++
++fn build_args(
++    queries: &[String],
++    destination: &Path,
++    config: &SpotdlConfig,
++    errors_file: &Path,
++    retry_mode: bool,
++) -> Vec<String> {
++    let mut args = vec!["download".to_owned()];
++    args.extend(queries.iter().cloned());
++    args.push("--output".to_owned());
++    args.push(config.output_pattern(destination).display().to_string());
++    args.push("--format".to_owned());
++    args.push(config.format.as_str().to_owned());
++    args.push("--bitrate".to_owned());
++    args.push(config.bitrate.to_string());
++    args.push("--overwrite".to_owned());
++    args.push(config.overwrite.as_str().to_owned());
++    args.push("--threads".to_owned());
++    args.push(if retry_mode {
++        "1".to_owned()
++    } else {
++        config.threads.to_string()
++    });
++    args.push("--max-retries".to_owned());
++    args.push(config.max_retries.to_string());
++    args.push("--audio".to_owned());
++    args.push("youtube-music".to_owned());
++    if retry_mode || config.audio_fallback {
++        args.push("youtube".to_owned());
++    }
++    if config.generate_lrc {
++        args.push("--generate-lrc".to_owned());
++    }
++    args.push("--simple-tui".to_owned());
++    args.push("--print-errors".to_owned());
++    args.push("--save-errors".to_owned());
++    args.push(errors_file.display().to_string());
++    args
++}
++
++/// Normalizes a Spotify URL (strips tracking query params) while preserving search queries and pairs.
++fn normalize_query(raw: &str) -> String {
++    let trimmed = raw.trim();
++    if trimmed.is_empty() {
++        return String::new();
++    }
++    if let Some((left, right)) = trimmed.split_once('|') {
++        return format!(
++            "{}|{}",
++            strip_tracking_params(left.trim()),
++            strip_tracking_params(right.trim())
++        );
++    }
++    strip_tracking_params(trimmed)
++}
++
++fn strip_tracking_params(url: &str) -> String {
++    if !(url.starts_with("http://") || url.starts_with("https://")) {
++        return url.to_owned();
++    }
++    let Some((base, query)) = url.split_once('?') else {
++        return url.to_owned();
++    };
++    let (base, _frag) = base.split_once('#').unwrap_or((base, ""));
++    let query = query.split('#').next().unwrap_or(query);
++    // Do not modify YouTube watch URLs except removing tracking params.
++    let kept: Vec<&str> = query
++        .split('&')
++        .filter(|pair| {
++            let key = pair.split('=').next().unwrap_or("").to_ascii_lowercase();
++            !matches!(key.as_str(), "si" | "nd" | "pt" | "context") && !key.starts_with("utm_")
++        })
++        .filter(|p| !p.is_empty())
++        .collect();
++    if kept.is_empty() {
++        base.to_owned()
++    } else {
++        format!("{base}?{}", kept.join("&"))
++    }
++}
++
++fn parse_downloaded(line: &str) -> Option<String> {
++    let rest = line.strip_prefix("Downloaded \"")?;
++    let (title, _) = rest.split_once('"')?;
++    Some(title.to_owned())
++}
++
++fn parse_skipped(line: &str) -> Option<String> {
++    let rest = line.strip_prefix("Skipping ")?;
++    let label = rest
++        .strip_suffix(" (file already exists)")
++        .unwrap_or(rest)
++        .trim();
++    (!label.is_empty()).then(|| label.to_owned())
++}
++
++fn is_error_line(line: &str) -> bool {
++    let low = line.to_ascii_lowercase();
++    low.contains("audioprovidererror")
++        || low.contains("lookuperror")
++        || low.contains("error downloading")
++        || low.contains("lookup failed")
++        || low.contains("no results found")
++        || low.contains("429")
++        || low.starts_with("error:")
++}
++
++fn read_errors_file(path: &Path) -> Vec<String> {
++    let Ok(text) = fs::read_to_string(path) else {
++        return Vec::new();
++    };
++    let mut out = Vec::new();
++    for line in text.lines() {
++        let trimmed = line.trim();
++        if trimmed.is_empty() {
++            continue;
++        }
++        // spotDL writes "<url> - <error message>"
++        let query = if let Some((url, _)) = trimmed.split_once(" - ")
++            && (url.starts_with("http://") || url.starts_with("https://"))
++        {
++            url.trim().to_owned()
++        } else {
++            trimmed.to_owned()
++        };
++        if !out.contains(&query) {
++            out.push(query);
++        }
++    }
++    out
++}
++
++fn read_line_or_cr(reader: &mut impl BufRead, out: &mut Vec<u8>) -> std::io::Result<usize> {
++    let mut total = 0;
++    loop {
++        let available = reader.fill_buf()?;
++        if available.is_empty() {
++            return Ok(total);
++        }
++        if let Some(pos) = available.iter().position(|b| *b == b'\n' || *b == b'\r') {
++            out.extend_from_slice(&available[..pos]);
++            reader.consume(pos + 1);
++            total += pos + 1;
++            return Ok(total);
++        }
++        let len = available.len();
++        out.extend_from_slice(available);
++        reader.consume(len);
++        total += len;
++    }
++}
++
++fn strip_ansi(text: &str) -> String {
++    let mut out = String::with_capacity(text.len());
++    let mut chars = text.chars().peekable();
++    while let Some(c) = chars.next() {
++        if c == '\x1b' && chars.peek() == Some(&'[') {
++            chars.next();
++            for next in chars.by_ref() {
++                if ('@'..='~').contains(&next) {
++                    break;
++                }
++            }
++        } else {
++            out.push(c);
++        }
++    }
++    out
++}
++
++fn format_summary(done: usize, skipped: usize, failed: usize) -> String {
++    let mut parts = Vec::new();
++    if done > 0 {
++        parts.push(format!("{done} downloaded"));
++    }
++    if skipped > 0 {
++        parts.push(format!("{skipped} skipped"));
++    }
++    if failed > 0 {
++        parts.push(format!("{failed} failed"));
++    }
++    if parts.is_empty() {
++        "spotDL finished".to_owned()
++    } else {
++        format!("spotDL: {}", parts.join(", "))
++    }
++}
++
++/// Checks mounted external Music folders under `/run/media` or `/media` safely.
++fn validate_destination(dest: &Path) -> Result<(), String> {
++    if dest.as_os_str().is_empty() {
++        return Err("Download folder cannot be empty.".to_owned());
++    }
++    let parts: Vec<_> = dest.components().collect();
++    if parts.len() >= 5 {
++        let is_run_media = parts[1].as_os_str() == "run" && parts[2].as_os_str() == "media";
++        if is_run_media {
++            let mount_root: PathBuf = parts[..5].iter().collect();
++            if !mount_root.exists() {
++                return Err(format!("Drive {} is not mounted.", mount_root.display()));
++            }
++        }
++    }
++    if parts.len() >= 4 && parts[1].as_os_str() == "media" {
++        let mount_root: PathBuf = parts[..4].iter().collect();
++        if !mount_root.exists() {
++            return Err(format!("Drive {} is not mounted.", mount_root.display()));
++        }
++    }
++    Ok(())
++}
++
++/// Discovers `spotdl` executable from env, bundled `/opt/spotdl-manager`, `~/.local/bin`, or `PATH`.
++fn find_spotdl_binary() -> Option<PathBuf> {
++    if let Some(env_bin) = std::env::var_os("SPOTDL_BIN") {
++        let p = PathBuf::from(env_bin);
++        if is_executable(&p) {
++            return Some(p);
++        }
++    }
++    let bundled = PathBuf::from("/opt/spotdl-manager/bin/spotdl");
++    if is_executable(&bundled) {
++        return Some(bundled);
++    }
++    if let Some(home) = std::env::home_dir() {
++        let local = home.join(".local/bin/spotdl");
++        if is_executable(&local) {
++            return Some(local);
++        }
++    }
++    find_on_path("spotdl")
++}
++
++fn find_ffmpeg_binary() -> Option<PathBuf> {
++    if let Some(p) = find_on_path("ffmpeg") {
++        return Some(p);
++    }
++    if let Some(home) = std::env::home_dir() {
++        for rel in [".config/spotdl/ffmpeg", ".spotdl/ffmpeg"] {
++            let p = home.join(rel);
++            if is_executable(&p) {
++                return Some(p);
++            }
++        }
++    }
++    None
++}
++
++fn find_on_path(name: &str) -> Option<PathBuf> {
++    let path_var = std::env::var_os("PATH")?;
++    for dir in std::env::split_paths(&path_var) {
++        let candidate = dir.join(name);
++        if is_executable(&candidate) {
++            return Some(candidate);
++        }
++    }
++    None
++}
++
++fn is_executable(path: &Path) -> bool {
++    if !path.is_file() {
++        return false;
++    }
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::PermissionsExt as _;
++        fs::metadata(path)
++            .map(|m| m.permissions().mode() & 0o111 != 0)
++            .unwrap_or(false)
++    }
++    #[cfg(not(unix))]
++    {
++        true
++    }
++}
++
++/// Picks the best default music folder:
++/// 1. First existing folder configured in Sung's library
++/// 2. First mounted external drive under `/run/media/$USER/*/Music` or `/media/$USER/*/Music`
++/// 3. `~/Music`
++fn resolve_default_folder(files: &Files) -> PathBuf {
++    if let Some(existing) = files
++        .folders
++        .iter()
++        .find(|f| f.is_there && f.path.is_dir())
++    {
++        return existing.path.to_path_buf();
++    }
++    if let Some(user) = std::env::var_os("USER") {
++        for root in ["/run/media", "/media"] {
++            let user_dir = Path::new(root).join(&user);
++            if let Ok(entries) = fs::read_dir(user_dir) {
++                let mut candidates: Vec<PathBuf> = entries
++                    .flatten()
++                    .map(|entry| entry.path().join("Music"))
++                    .filter(|music| music.is_dir())
++                    .collect();
++                candidates.sort();
++                if let Some(first) = candidates.into_iter().next() {
++                    return first;
++                }
++            }
++        }
++    }
++    std::env::home_dir()
++        .map(|home| home.join("Music"))
++        .unwrap_or_else(|| PathBuf::from("."))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn parses_spotdl_output_lines() {
++        assert_eq!(
++            parse_downloaded("Downloaded \"Avicii - Wake Me Up\": https://music.youtube.com/watch?v=abc"),
++            Some("Avicii - Wake Me Up".to_owned())
++        );
++        assert_eq!(
++            parse_skipped("Skipping Avicii - Wake Me Up (file already exists)"),
++            Some("Avicii - Wake Me Up".to_owned())
++        );
++        assert!(is_error_line("AudioProviderError: YT-DLP download error"));
++    }
++
++    #[test]
++    fn strips_spotify_tracking_params_without_breaking_pairs() {
++        assert_eq!(
++            normalize_query("https://open.spotify.com/track/abc123?si=xyz&utm_source=copy"),
++            "https://open.spotify.com/track/abc123"
++        );
++        assert_eq!(
++            normalize_query("https://youtube.com/watch?v=dQw4w9WgXcQ&si=abc|https://open.spotify.com/track/xyz?si=def"),
++            "https://youtube.com/watch?v=dQw4w9WgXcQ|https://open.spotify.com/track/xyz"
++        );
++    }
++
++    #[test]
++    fn builds_output_args_matching_music_folder_format() {
++        let cfg = SpotdlConfig::default();
++        let args = build_args(
++            &["https://open.spotify.com/track/abc".to_owned()],
++            Path::new("/music"),
++            &cfg,
++            Path::new("/tmp/err.txt"),
++            false,
++        );
++        let output_pos = args.iter().position(|a| a == "--output").unwrap();
++        assert_eq!(
++            args[output_pos + 1],
++            "/music/{artist}/{year} - {album}/{track-number} - {title}.{output-ext}"
++        );
++        let format_pos = args.iter().position(|a| a == "--format").unwrap();
++        assert_eq!(args[format_pos + 1], "mp3");
++    }
++
++    #[test]
++    fn strips_ansi_escape_sequences() {
++        assert_eq!(strip_ansi("\x1b[32mDownloaded\x1b[0m \"Song\""), "Downloaded \"Song\"");
++    }
++}
+diff --git a/crates/sung-state/tests/it/keeping.rs b/crates/sung-state/tests/it/keeping.rs
+index 5acf42d..bce6fff 100644
+--- a/crates/sung-state/tests/it/keeping.rs
++++ b/crates/sung-state/tests/it/keeping.rs
+@@ -437,6 +437,19 @@ fn all_chosen() -> Settings {
+             plays: true,
+             lift: true,
+         },
++        spotdl: sung_model::SpotdlConfig {
++            folder: Some(std::path::PathBuf::from("/music/custom")),
++            format: sung_model::SpotdlFormat::Flac,
++            bitrate: "320k".into(),
++            preset: sung_model::SpotdlPreset::ArtistTitle,
++            overwrite: sung_model::SpotdlOverwrite::Force,
++            threads: 2,
++            max_retries: 5,
++            audio_fallback: false,
++            auto_retry_failed: false,
++            generate_lrc: true,
++            auto_add_folder: false,
++        },
+     }
+ }
+ 
+@@ -500,6 +513,7 @@ fn every_option_goes_back_to_the_usual_and_nothing_else_does() {
+     };
+     usual.desk.proxy.clone_from(&chosen.desk.proxy);
+     usual.sound.own = Arc::clone(&chosen.sound.own);
++    usual.spotdl.folder.clone_from(&chosen.spotdl.folder);
+     assert_eq!(*after.settings, usual);
+     assert_eq!(after.library, before.library);
+     let folders = |now: &Snapshot| -> Vec<_> {
+diff --git a/crates/sung-testkit/src/world.rs b/crates/sung-testkit/src/world.rs
+index 94ae3c4..ccf7134 100644
+--- a/crates/sung-testkit/src/world.rs
++++ b/crates/sung-testkit/src/world.rs
+@@ -160,6 +160,7 @@ pub fn snapshot(state: State) -> Snapshot {
+         kept_settings: [1_782_900_000_000, 1_770_100_000_000, 1_769_000_000_000].into(),
+         own_colours: (state == State::OwnColours).then_some(OWN),
+         renewing: false,
++        spotdl: Arc::default(),
+     };
+     match state {
+         State::Idle => snapshot.queue = Arc::default(),

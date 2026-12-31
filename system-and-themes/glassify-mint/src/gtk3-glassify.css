@@ -1,0 +1,118 @@
+/* ==========================================================================
+   Glassify-Ice — GTK3 Dark Smoked Glass Polish
+   Strictly GTK 3.24 compatible (no GTK4-only properties).
+   ========================================================================== */
+
+window,
+.background {
+  background-color: #0e1724;
+  color: #e6f4ff;
+}
+
+/* --- Smoked Glass Headerbars & Titlebars --- */
+headerbar,
+.titlebar {
+  background-image: linear-gradient(to bottom, rgba(30, 48, 72, 0.94), rgba(15, 24, 38, 0.96));
+  border-bottom: 1px solid rgba(186, 230, 253, 0.16);
+  box-shadow: inset 0 1px 0 rgba(224, 242, 254, 0.14);
+  color: #e6f4ff;
+}
+
+headerbar:backdrop,
+.titlebar:backdrop {
+  background-image: linear-gradient(to bottom, rgba(20, 31, 47, 0.94), rgba(13, 21, 33, 0.96));
+  border-bottom-color: rgba(186, 230, 253, 0.08);
+  color: rgba(186, 230, 253, 0.65);
+}
+
+/* --- Glass Buttons --- */
+button {
+  border-radius: 8px;
+  border-color: rgba(186, 230, 253, 0.16);
+  box-shadow: inset 0 1px 0 rgba(224, 242, 254, 0.08);
+}
+
+button:hover {
+  border-color: rgba(125, 211, 252, 0.34);
+  background-color: rgba(56, 189, 248, 0.16);
+}
+
+button.suggested-action {
+  background-image: linear-gradient(to bottom, #38bdf8, #0ea5e9);
+  border-color: rgba(186, 230, 253, 0.45);
+  color: #071b2b;
+  font-weight: 600;
+}
+
+button.suggested-action:hover {
+  background-image: linear-gradient(to bottom, #67e8f9, #38bdf8);
+}
+
+/* --- Entries & Focus Glow --- */
+entry {
+  background-color: rgba(9, 15, 24, 0.85);
+  border-radius: 8px;
+  border-color: rgba(186, 230, 253, 0.18);
+  color: #f0f9ff;
+}
+
+entry:focus {
+  border-color: #38bdf8;
+  box-shadow: inset 0 0 0 1px rgba(103, 232, 249, 0.35);
+}
+
+/* --- Popovers & Menus --- */
+popover,
+popover.background,
+menu,
+.menu,
+.context-menu {
+  background-color: rgba(14, 23, 36, 0.94);
+  border: 1px solid rgba(186, 230, 253, 0.22);
+  border-radius: 12px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(224, 242, 254, 0.12);
+}
+
+menuitem {
+  border-radius: 7px;
+  margin: 1px 4px;
+}
+
+menuitem:hover {
+  background-color: rgba(56, 189, 248, 0.24);
+  color: #ffffff;
+}
+
+/* --- Sidebars & Selections --- */
+.sidebar,
+placessidebar,
+stacksidebar list {
+  background-color: rgba(12, 20, 32, 0.95);
+  border-right: 1px solid rgba(186, 230, 253, 0.12);
+}
+
+row:selected,
+selection,
+*:selected {
+  background-color: rgba(56, 189, 248, 0.28);
+  color: #f0f9ff;
+}
+
+/* --- Subtle Scrollbars --- */
+scrollbar slider {
+  background-color: rgba(186, 230, 253, 0.24);
+  border-radius: 99px;
+}
+
+scrollbar slider:hover {
+  background-color: rgba(103, 232, 249, 0.48);
+}
+
+/* --- Tooltip --- */
+tooltip,
+tooltip.background {
+  background-color: rgba(12, 20, 33, 0.92);
+  border: 1px solid rgba(186, 230, 253, 0.24);
+  border-radius: 8px;
+  color: #e6f4ff;
+}
