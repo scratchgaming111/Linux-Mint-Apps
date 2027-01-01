@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Sung Star Ratings
-Comment=Rate Sung songs (0–5 stars) with Rating folder playlists & Discord RPC
+Comment=Rate Sung songs (0–5 stars) with Rating folder playlists
 Exec=/usr/bin/sung-star-ratings
 Icon=sung-star-ratings
 Terminal=false

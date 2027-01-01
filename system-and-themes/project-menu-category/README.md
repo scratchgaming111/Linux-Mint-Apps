@@ -4,7 +4,7 @@ Creates a dedicated **Project** category in the desktop application menu (Cinnam
 
 ## What It Matches
 - Any `.desktop` entry declaring `Projects`, `Project`, or `X-Project` in `Categories=`
-- Existing custom project `.desktop` files that may not yet have been reinstalled with `Projects;` in `/usr/share/applications/` (`battery-manager.desktop`, `mint-driver.desktop`, `pixel-watch-connect.desktop`, `uncensored-ai-control.desktop`, `win-usb-flasher.desktop`, `hitman3-smf.desktop`, `sung-discord.desktop`, `io.github.yappologistic.sung-next.desktop`)
+- Existing custom project `.desktop` files that may not yet have been reinstalled with `Projects;` in `/usr/share/applications/` (`battery-manager.desktop`, `mint-driver.desktop`, `pixel-watch-connect.desktop`, `uncensored-ai-control.desktop`, `win-usb-flasher.desktop`, `hitman3-smf.desktop`, `io.github.yappologistic.sung-next.desktop`)
 
 ## Install / Uninstall
 

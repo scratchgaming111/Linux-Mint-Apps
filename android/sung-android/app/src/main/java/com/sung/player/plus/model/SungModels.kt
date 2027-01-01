@@ -140,51 +140,6 @@ enum class SleepTimerOption(val label: String, val minutes: Int?) {
     END_OF_TRACK("End of song", -1),
 }
 
-enum class DiscordMode(val key: String, val label: String) {
-    RELAY("relay", "PC Relay"),
-    GATEWAY("gateway", "Direct Gateway"),
-    BOTH("both", "Both");
-
-    companion object {
-        fun fromKey(key: String?): DiscordMode =
-            entries.firstOrNull { it.key == key?.lowercase() } ?: RELAY
-    }
-}
-
-enum class DiscordDisplayStyle(val key: String, val label: String, val apiValue: Int) {
-    APP("app", "App", 0),
-    ARTIST("artist", "Artist", 1),
-    TITLE("title", "Title", 2);
-
-    companion object {
-        fun fromKey(key: String?): DiscordDisplayStyle =
-            entries.firstOrNull { it.key == key?.lowercase() } ?: APP
-    }
-}
-
-data class DiscordSettings(
-    val enabled: Boolean = false,
-    val mode: DiscordMode = DiscordMode.RELAY,
-    val relayUrl: String = "",
-    val applicationId: String = "",
-    val gatewayToken: String = "",
-    val displayStyle: DiscordDisplayStyle = DiscordDisplayStyle.APP,
-    val showTimestamps: Boolean = true,
-    val showWhenPaused: Boolean = false,
-    val showArtwork: Boolean = true,
-)
-
-enum class DiscordStateKind { OFF, CONNECTING, CONNECTED, ERROR }
-
-data class DiscordStatus(
-    val state: DiscordStateKind = DiscordStateKind.OFF,
-    val message: String = "Disabled",
-    val relayOk: Boolean = false,
-    val gatewayOk: Boolean = false,
-    val lastTrack: String = "",
-    val updatedAtMs: Long = 0L,
-)
-
 data class PlaybackSnapshot(
     val current: Track? = null,
     val queue: List<Track> = emptyList(),
@@ -199,5 +154,4 @@ data class PlaybackSnapshot(
     val streamInfo: StreamInfo? = null,
     val sleepTimerOption: SleepTimerOption = SleepTimerOption.OFF,
     val sleepRemainingMs: Long? = null,
-    val discordStatus: DiscordStatus = DiscordStatus(),
 )

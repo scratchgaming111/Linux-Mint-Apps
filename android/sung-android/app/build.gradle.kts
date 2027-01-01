@@ -14,7 +14,7 @@ android {
         targetSdk = 35
         versionCode = 4
         versionName = "1.3.0"
-        buildConfigField("String", "DEFAULT_DISCORD_RELAY_URL", "\"http://192.168.0.147:8766\"")
+        buildConfigField("String", "DEFAULT_PC_SYNC_URL", "\"http://192.168.0.147:8766\"")
     }
 
     buildTypes {
@@ -69,7 +69,7 @@ dependencies {
     implementation("androidx.media3:media3-common:1.5.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
 
-    // Networking (Innertube + LRCLib + Discord Gateway WebSocket + PC Relay)
+    // Networking (Innertube + LRCLib + PC Sync)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 

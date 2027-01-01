@@ -18,7 +18,7 @@ Debian/Ubuntu/Linux Mint `.deb` packaging project for **[yappologistic/Sung](htt
 - `upstream/` — cloned `https://github.com/yappologistic/Sung` repository (gitignored)
 - `vendor/` — cached release tarball, `SHA256SUMS`, and `ytmusicapi` wheel (gitignored)
 - `packaging/DEBIAN/` — `control.in`, `postinst`, `postrm`
-- `bridge/sung_discord_rpc.py` — Discord Rich Presence ("Listening to") MPRIS bridge (works with native, Flatpak, and Snap Discord)
+- `bridge/sung_sync_server.py` — LAN HTTP server for Android star ratings sync and PC `spotdl` dispatch
 - `build-deb.sh` — builds `dist/sung-next_<version>_<arch>.deb`
 - `update-upstream.sh` — pulls latest commits in `upstream/`
 
@@ -59,46 +59,6 @@ sudo apt remove sung-next
 
 Your settings (`~/.config/sung-next`), library (`~/.local/share/sung-next`), and cache (`~/.cache/sung-next`) are preserved.
 
-## Discord Integration ("Listening to")
-
-Sung includes a Spotify-style Discord Rich Presence bridge (`sung-discord-rpc`, also accessible via `sung-next --discord`). It uses Discord's `Listening` activity type (`type: 2`) with song title, artist, album, live progress bar timestamps, and HTTPS album cover art (via cached iTunes Search API lookup when Sung only exposes a local `file://` cover). Supports native Discord, **Flatpak Discord** (`com.discordapp.Discord`), Snap Discord, Vesktop, Canary, and PTB.
-
-### One-Time Setup
-
-1. Open [Discord Developer Applications](https://discord.com/developers/applications).
-2. Click **New Application** and name it **Sung** (this name appears as `Listening to Sung`).
-3. Copy the **Application ID** from **General Information**.
-4. Configure Sung:
-   ```bash
-   sung-discord-rpc --setup <APPLICATION_ID>
-   ```
-5. Verify it works:
-   ```bash
-   sung-discord-rpc --status
-   sung-discord-rpc --test
-   ```
-
-Once configured, Discord Rich Presence starts automatically whenever you launch `sung-next` and clears automatically when playback stops or Sung closes.
-
-### Useful Options
-
-```bash
-# Change member-list status text: app ("Listening to Sung"), artist, or title
-sung-discord-rpc --display app|artist|title
-
-# Toggle options
-sung-discord-rpc --artwork on|off
-sung-discord-rpc --timestamps on|off
-sung-discord-rpc --paused on|off
-sung-discord-rpc --disable
-sung-discord-rpc --enable
-
-# Same commands also work via sung-next --discord
-sung-next --discord --status
-```
-
-Settings are stored in `~/.config/sung-next/discord.toml` and cached artwork URLs in `~/.cache/sung-next/discord-art.json`.
-
 ## Troubleshooting
 
 - **Some YouTube songs cut off early**: install a JavaScript runtime (recommended in `.deb` metadata):
@@ -118,3 +78,26 @@ Settings are stored in `~/.config/sung-next/discord.toml` and cached artwork URL
   ./build-deb.sh --refresh
   sudo apt install ./dist/sung-next_*_amd64.deb
   ```
+
+## Pixel 10 Android App (`Sung+` v2.0.0 — Android 17 / API 37 Only)
+
+`android/` now holds the unified, **Google Pixel 10-only** (`minSdk = 37`, `targetSdk = 37`, `compileSdk = 37`, `arm64-v8a`) APK project (`com.sung.player.plus`), with the Wear OS module removed. It converts the Sung Linux feature set to native Android/Compose:
+
+- **Streaming & Discovery**: YouTube Music Home, Search (All/Songs/Albums/Artists/Playlists/Podcasts/Videos), Discover (New Releases, 68-country Charts, Moods & Genres, Podcasts), Auto Radio
+- **spotDL & Offline Music**: Paste Spotify track/album/playlist links (or share straight to Sung+) to match & download offline on Pixel 10 or dispatch to PC `spotdl` via `sung_sync_server.py` (`/api/spotdl/start`); auto-cache toggle & storage limit
+- **Local Files & Music Servers**: Android `MediaStore` scanner (with `.lrc` sidecar lyrics) + native Subsonic/Navidrome & Jellyfin clients
+- **Library & Taste**: Likes, playlists & folders, Smart Playlists rule builder, `Rating` folder (0.0–5.0 half-stars, 5-min safeguard, time-weighted averaging, Weighted Mix), inline 5-star bars in Mini Player & song rows, "Not for me" blocklist, Pinned items, Following, Saved Queue Sessions, Statistics & rating distribution chart
+- **Sound & Stages**: Real 5-band `Equalizer`, `BassBoost`, `Virtualizer`, LUFS `LoudnessEnhancer`, Speed/Pitch, Crossfade, Sleep Timer + Stop-at-time-of-day, 5 Now Playing stages (`Cover`, `Records`, `Horizon`, `Words`, `Visualizer`), synced LRCLib lyrics with tap-to-seek & offline Romanization (Hangul/Kana/Cyrillic/Greek), seasonal particles, and TokyoNight-Sapphire / AMOLED / Slate / cover-adaptive themes
+- **Wireless Sync**: Automatic bidirectional ADB wireless sync with `sung_adb_sync.py` and LAN star ratings sync via `sung_sync_server.py`
+
+### Build & Deploy to Pixel 10
+
+```bash
+cd /home/linux/Project/linux-apps/sung
+
+# Build APK only (collected to /home/linux/Project/android-output/sung-plus-pixel10_2.0.0.apk)
+./android/build-apk.sh
+
+# Build + install + launch on connected Google Pixel 10 (enforces API 37+)
+./deploy-android.sh
+```

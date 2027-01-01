@@ -17,7 +17,6 @@ Description: Native YouTube Music, local files, and music server player
  .
  Includes a local library (likes, playlists, smart playlists, pins,
  history, statistics), synced lyrics, loudness normalization, gapless
- playback, MPRIS media key integration, Discord Rich Presence ("Listening
- to") integration, and dark/light theming.
+ playback, MPRIS media key integration, and dark/light theming.
  .
  @PYTHON_NOTE@

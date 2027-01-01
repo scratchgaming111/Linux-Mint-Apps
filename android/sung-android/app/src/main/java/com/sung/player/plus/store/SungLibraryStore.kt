@@ -5,9 +5,6 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.sung.player.plus.BuildConfig
-import com.sung.player.plus.model.DiscordDisplayStyle
-import com.sung.player.plus.model.DiscordMode
-import com.sung.player.plus.model.DiscordSettings
 import com.sung.player.plus.model.LocalPlaylist
 import com.sung.player.plus.model.RatedTrackInfo
 import com.sung.player.plus.model.RatingResult
@@ -24,7 +21,7 @@ import kotlin.random.Random
 
 /**
  * Local SQLite library + settings store for Sung+.
- * Includes likes, playlists, history, stats, search history, Discord RPC settings,
+ * Includes likes, playlists, history, stats, search history,
  * full spicetify-star-ratings engine, and atomic ADB Wireless Debugging bidirectional sync
  * snapshots (`files/sung_sync_snapshot.json` <-> `files/sung_sync_incoming.json`).
  */
@@ -65,33 +62,11 @@ class SungLibraryStore(context: Context) : SQLiteOpenHelper(context, "sung_plus_
         get() = prefs.getLong("last_sync_at_ms", 0L)
         set(value) = prefs.edit().putLong("last_sync_at_ms", value).apply()
 
-    var discordSettings: DiscordSettings
-        get() = DiscordSettings(
-            enabled = prefs.getBoolean("discord_enabled", false),
-            mode = DiscordMode.fromKey(prefs.getString("discord_mode", DiscordMode.RELAY.key)),
-            relayUrl = prefs.getString("discord_relay_url", BuildConfig.DEFAULT_DISCORD_RELAY_URL)
-                .orEmpty().ifBlank { BuildConfig.DEFAULT_DISCORD_RELAY_URL },
-            applicationId = prefs.getString("discord_app_id", "").orEmpty(),
-            gatewayToken = prefs.getString("discord_gateway_token", "").orEmpty(),
-            displayStyle = DiscordDisplayStyle.fromKey(
-                prefs.getString("discord_display_style", DiscordDisplayStyle.APP.key)
-            ),
-            showTimestamps = prefs.getBoolean("discord_timestamps", true),
-            showWhenPaused = prefs.getBoolean("discord_show_paused", false),
-            showArtwork = prefs.getBoolean("discord_show_artwork", true),
-        )
+    var pcSyncUrl: String
+        get() = prefs.getString("pc_sync_url", BuildConfig.DEFAULT_PC_SYNC_URL)
+            .orEmpty().ifBlank { BuildConfig.DEFAULT_PC_SYNC_URL }
         set(value) {
-            prefs.edit()
-                .putBoolean("discord_enabled", value.enabled)
-                .putString("discord_mode", value.mode.key)
-                .putString("discord_relay_url", value.relayUrl.trim())
-                .putString("discord_app_id", value.applicationId.trim())
-                .putString("discord_gateway_token", value.gatewayToken.trim())
-                .putString("discord_display_style", value.displayStyle.key)
-                .putBoolean("discord_timestamps", value.showTimestamps)
-                .putBoolean("discord_show_paused", value.showWhenPaused)
-                .putBoolean("discord_show_artwork", value.showArtwork)
-                .apply()
+            prefs.edit().putString("pc_sync_url", value.trim()).apply()
         }
 
     override fun onCreate(db: SQLiteDatabase) {

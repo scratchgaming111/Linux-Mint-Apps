@@ -20,8 +20,6 @@ object SungColors {
     val TextMuted = Color(0xFF94A3B8)
     val Accent = Color(0xFF7AA2F7)
     val AccentCyan = Color(0xFF7DCFFF)
-    val Discord = Color(0xFF5865F2)
-    val DiscordBg = Color(0xFF1E2142)
     val Ok = Color(0xFF4ADE80)
     val OkBg = Color(0xFF14332A)
     val Warn = Color(0xFFFBBF24)

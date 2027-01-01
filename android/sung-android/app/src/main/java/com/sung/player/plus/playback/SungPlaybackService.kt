@@ -16,8 +16,6 @@ import androidx.media3.session.MediaSessionService
 import com.sung.player.plus.MainActivity
 import com.sung.player.plus.catalog.SungCatalog
 import com.sung.player.plus.catalog.SungPlayerResolver
-import com.sung.player.plus.discord.DiscordRpcManager
-import com.sung.player.plus.model.DiscordSettings
 import com.sung.player.plus.model.PlaybackSnapshot
 import com.sung.player.plus.model.RepeatMode
 import com.sung.player.plus.model.SleepTimerOption
@@ -41,7 +39,7 @@ import kotlin.math.pow
 /**
  * Background Media3 playback engine for Sung+ Android.
  * Features direct VISIONOS + ANDROID_VR fallback audio resolution, radio queue continuation,
- * loudness normalization, sleep timer, queue management, and dual-mode Discord Rich Presence.
+ * loudness normalization, sleep timer, and queue management.
  */
 class SungPlaybackService : MediaSessionService() {
 
@@ -49,7 +47,6 @@ class SungPlaybackService : MediaSessionService() {
     private lateinit var player: ExoPlayer
     private var mediaSession: MediaSession? = null
     private lateinit var store: SungLibraryStore
-    private lateinit var discordRpc: DiscordRpcManager
 
     private var queue: MutableList<Track> = mutableListOf()
     private var currentIndex: Int = -1
@@ -76,13 +73,6 @@ class SungPlaybackService : MediaSessionService() {
         super.onCreate()
         instance = this
         store = SungLibraryStore(applicationContext)
-        discordRpc = DiscordRpcManager(store.discordSettings)
-
-        scope.launch {
-            discordRpc.status.collect { ds ->
-                _state.value = _state.value.copy(discordStatus = ds)
-            }
-        }
 
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -97,14 +87,14 @@ class SungPlaybackService : MediaSessionService() {
 
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                publishSnapshot(forceDiscord = true)
+                publishSnapshot()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
                     onTrackEnded()
                 } else {
-                    publishSnapshot(forceDiscord = playbackState == Player.STATE_READY)
+                    publishSnapshot()
                 }
             }
 
@@ -136,7 +126,7 @@ class SungPlaybackService : MediaSessionService() {
                         player.pause()
                         sleepOption = SleepTimerOption.OFF
                         sleepDeadlineMs = 0L
-                        publishSnapshot(forceDiscord = true)
+                        publishSnapshot()
                     } else {
                         sleepRemaining = left
                     }
@@ -154,9 +144,6 @@ class SungPlaybackService : MediaSessionService() {
                         sleepTimerOption = sleepOption,
                         sleepRemainingMs = sleepRemaining,
                     )
-                    if (player.isPlaying) {
-                        discordRpc.updatePlayback(snap.current, true, pos, dur)
-                    }
                 }
                 delay(500L)
             }
@@ -176,8 +163,6 @@ class SungPlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         instance = null
-        discordRpc.clearAll()
-        discordRpc.release()
         tickerJob?.cancel()
         resolveJob?.cancel()
         radioJob?.cancel()
@@ -216,7 +201,6 @@ class SungPlaybackService : MediaSessionService() {
                 currentIndex = -1
                 player.stop()
                 player.clearMediaItems()
-                discordRpc.clearAll()
                 publishSnapshot()
             } else {
                 currentIndex = currentIndex.coerceAtMost(queue.lastIndex)
@@ -256,7 +240,7 @@ class SungPlaybackService : MediaSessionService() {
             return
         }
         if (player.isPlaying) player.pause() else player.play()
-        publishSnapshot(forceDiscord = true)
+        publishSnapshot()
     }
 
     fun skipNext() {
@@ -280,7 +264,7 @@ class SungPlaybackService : MediaSessionService() {
     fun skipPrev() {
         if (player.currentPosition > 4000L) {
             player.seekTo(0L)
-            publishSnapshot(forceDiscord = true)
+            publishSnapshot()
             return
         }
         if (currentIndex > 0) {
@@ -295,9 +279,6 @@ class SungPlaybackService : MediaSessionService() {
         val clamped = positionMs.coerceAtLeast(0L)
         player.seekTo(clamped)
         _state.value = _state.value.copy(positionMs = clamped)
-        val cur = queue.getOrNull(currentIndex)
-        val dur = player.duration.takeIf { it > 0 } ?: (cur?.durationSec?.times(1000L) ?: 0L)
-        discordRpc.updatePlayback(cur, player.isPlaying, clamped, dur, force = true)
     }
 
     fun toggleShuffle() {
@@ -323,25 +304,12 @@ class SungPlaybackService : MediaSessionService() {
         publishSnapshot()
     }
 
-    fun applyDiscordSettings(newSettings: DiscordSettings) {
-        store.discordSettings = newSettings
-        discordRpc.updateSettings(newSettings)
-        val cur = queue.getOrNull(currentIndex)
-        val pos = player.currentPosition.coerceAtLeast(0L)
-        val dur = player.duration.takeIf { it > 0 } ?: (cur?.durationSec?.times(1000L) ?: 0L)
-        discordRpc.updatePlayback(cur, player.isPlaying, pos, dur, force = true)
-    }
-
-    fun sendDiscordTest() = discordRpc.sendTest()
-
-    fun clearDiscordPresence() = discordRpc.clearAll()
-
     private fun onTrackEnded() {
         if (sleepOption == SleepTimerOption.END_OF_TRACK) {
             sleepOption = SleepTimerOption.OFF
             sleepDeadlineMs = 0L
             player.pause()
-            publishSnapshot(forceDiscord = true)
+            publishSnapshot()
             return
         }
         when (repeatMode) {
@@ -357,7 +325,7 @@ class SungPlaybackService : MediaSessionService() {
                 } else if (store.autoRadio && queue.isNotEmpty()) {
                     appendRadioFor(queue[currentIndex], playWhenLoaded = true)
                 } else {
-                    publishSnapshot(forceDiscord = true)
+                    publishSnapshot()
                 }
             }
         }
@@ -440,7 +408,6 @@ class SungPlaybackService : MediaSessionService() {
                     durationMs = durMs,
                     error = null,
                 )
-                discordRpc.updatePlayback(track, true, 0L, durMs, force = true)
             } catch (e: Exception) {
                 _state.value = _state.value.copy(
                     isBuffering = false,
@@ -450,7 +417,7 @@ class SungPlaybackService : MediaSessionService() {
         }
     }
 
-    private fun publishSnapshot(forceDiscord: Boolean = false) {
+    private fun publishSnapshot() {
         val current = queue.getOrNull(currentIndex)
         val pos = player.currentPosition.coerceAtLeast(0L)
         val dur = player.duration.takeIf { it > 0 } ?: (current?.durationSec?.times(1000L) ?: 0L)
@@ -471,9 +438,6 @@ class SungPlaybackService : MediaSessionService() {
             sleepTimerOption = sleepOption,
             sleepRemainingMs = rem,
         )
-        if (forceDiscord) {
-            discordRpc.updatePlayback(current, player.isPlaying, pos, dur, force = true)
-        }
     }
 
     companion object {

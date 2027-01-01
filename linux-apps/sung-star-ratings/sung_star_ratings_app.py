@@ -22,9 +22,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import sung_ratings_core as core  # noqa: E402
 
-SUNG_DISCORD_RPC_PATH = Path("/usr/lib/sung-next/sung_discord_rpc.py")
-DISCORD_CONFIG_PATH = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "sung-next" / "discord.toml"
-RELAY_SCRIPT = Path("/home/linux/Project/linux-apps/sung/bridge/sung_discord_relay.py")
+SYNC_SERVER_SCRIPT = Path("/home/linux/Project/linux-apps/sung/bridge/sung_sync_server.py")
 
 DARK_QSS = """
 QMainWindow, QWidget {
@@ -95,11 +93,6 @@ QPushButton:hover {
 QPushButton#primary {
     background-color: #7aa2f7;
     color: #0b0d14;
-    border: none;
-}
-QPushButton#discord {
-    background-color: #5865f2;
-    color: #ffffff;
     border: none;
 }
 QPushButton#danger {
@@ -183,7 +176,7 @@ def read_sung_now_playing() -> dict[str, Any] | None:
     }
 
 
-def _relay_health() -> dict[str, Any]:
+def _sync_server_health() -> dict[str, Any]:
     try:
         with urllib.request.urlopen("http://127.0.0.1:8766/api/health", timeout=1.0) as resp:
             return json.loads(resp.read().decode("utf-8"))
@@ -202,11 +195,10 @@ def _adb_sync_status() -> str:
         return "ADB Sync: Status unreadable"
 
 
-def _discord_status_text() -> tuple[str, str]:
-    out = _run_cmd(["sung-discord-rpc", "--status"], timeout=3.0)
-    relay = _relay_health()
-    relay_str = "Relay: Running (:8766)" if relay.get("ok") else "Relay: Not running"
-    return (out.strip() or "sung-discord-rpc not installed"), f"{relay_str}\n{_adb_sync_status()}"
+def _sync_status_text() -> str:
+    srv = _sync_server_health()
+    srv_str = "Sync Server: Running (:8766)" if srv.get("ok") else "Sync Server: Not running"
+    return f"{srv_str}\n{_adb_sync_status()}"
 
 
 def run_cli(args: argparse.Namespace) -> int:
@@ -349,7 +341,7 @@ def run_gui() -> int:
     class MainWindow(QMainWindow):
         def __init__(self) -> None:
             super().__init__()
-            self.setWindowTitle("Sung Star Ratings & Discord")
+            self.setWindowTitle("Sung Star Ratings")
             self.resize(820, 620)
             self.current_track: dict[str, Any] | None = None
             self.selected_tier_idx = 0
@@ -368,7 +360,7 @@ def run_gui() -> int:
             title = QLabel("★ Sung Star Ratings")
             title.setStyleSheet("font-size: 20px; font-weight: 700; color: #f8fafc;")
             hdr.addWidget(title)
-            sub = QLabel("spicetify-star-ratings edition • Rating folder • Discord RPC")
+            sub = QLabel("spicetify-star-ratings edition • Rating folder")
             sub.setStyleSheet("color: #94a3b8; font-size: 12px;")
             hdr.addWidget(sub)
             hdr.addStretch()
@@ -420,12 +412,12 @@ def run_gui() -> int:
             tabs = QTabWidget()
             tabs.addTab(self._build_folder_tab(), "Rating Folder")
             tabs.addTab(self._build_weighted_tab(), "Weighted Playlist")
-            tabs.addTab(self._build_discord_tab(), "Discord RPC")
+            tabs.addTab(self._build_sync_tab(), "PC Sync")
             tabs.addTab(self._build_settings_tab(), "Settings")
             layout.addWidget(tabs, 1)
 
             self.refresh_folder()
-            self.refresh_discord_status()
+            self.refresh_sync_status()
             self.poll_now_playing()
 
             self.timer = QTimer(self)
@@ -501,38 +493,25 @@ def run_gui() -> int:
             lay.addStretch()
             return w
 
-        def _build_discord_tab(self) -> QWidget:
+        def _build_sync_tab(self) -> QWidget:
             w = QWidget()
             lay = QVBoxLayout(w)
-            box = QGroupBox("Discord Rich Presence (PC Sung + Pixel 10 Relay)")
+            box = QGroupBox("PC Sync Server & ADB Wireless Sync (Pixel 10)")
             bl = QVBoxLayout(box)
 
-            row = QHBoxLayout()
-            self.discord_app_id = QLineEdit()
-            self.discord_app_id.setPlaceholderText("Discord Application ID (17–22 digits from discord.com/developers/applications)")
-            row.addWidget(self.discord_app_id, 1)
-            save_id = QPushButton("Save & Enable")
-            save_id.setObjectName("discord")
-            save_id.clicked.connect(self.save_discord_id)
-            row.addWidget(save_id)
-            bl.addLayout(row)
-
             btns = QHBoxLayout()
-            start_relay = QPushButton("Start PC Relay (:8766)")
-            start_relay.clicked.connect(self.start_relay)
-            btns.addWidget(start_relay)
-            test_btn = QPushButton("Send Test Presence")
-            test_btn.clicked.connect(self.test_discord)
-            btns.addWidget(test_btn)
+            start_srv = QPushButton("Start Sync Server (:8766)")
+            start_srv.clicked.connect(self.start_sync_server)
+            btns.addWidget(start_srv)
             ref_btn = QPushButton("Refresh Status")
-            ref_btn.clicked.connect(self.refresh_discord_status)
+            ref_btn.clicked.connect(self.refresh_sync_status)
             btns.addWidget(ref_btn)
             bl.addLayout(btns)
 
-            self.discord_status_box = QTextEdit()
-            self.discord_status_box.setReadOnly(True)
-            self.discord_status_box.setStyleSheet("background:#141722; border:1px solid #333b54; border-radius:8px; font-family:monospace;")
-            bl.addWidget(self.discord_status_box, 1)
+            self.sync_status_box = QTextEdit()
+            self.sync_status_box.setReadOnly(True)
+            self.sync_status_box.setStyleSheet("background:#141722; border:1px solid #333b54; border-radius:8px; font-family:monospace;")
+            bl.addWidget(self.sync_status_box, 1)
             lay.addWidget(box)
             return w
 
@@ -637,7 +616,7 @@ def run_gui() -> int:
             except Exception:
                 self.status_hint.setText((res.stderr or res.stdout).strip()[:120] or "ADB sync failed.")
             self.refresh_folder()
-            self.refresh_discord_status()
+            self.refresh_sync_status()
 
         def refresh_folder(self) -> None:
             self.summary = core.get_folder_summary()
@@ -681,31 +660,18 @@ def run_gui() -> int:
                 self.w_result.setStyleSheet("color:#fb7185;")
                 self.w_result.setText(res.get("error", "Failed"))
 
-        def save_discord_id(self) -> None:
-            cid = self.discord_app_id.text().strip()
-            res = subprocess.run(["sung-discord-rpc", "--setup", cid], capture_output=True, text=True, check=False)
-            if res.returncode != 0:
-                QMessageBox.warning(self, "Discord Setup", res.stderr.strip() or "Invalid Application ID.")
-                return
-            self.refresh_discord_status()
-
-        def start_relay(self) -> None:
-            if RELAY_SCRIPT.is_file():
+        def start_sync_server(self) -> None:
+            if SYNC_SERVER_SCRIPT.is_file():
                 subprocess.Popen(
-                    ["python3", str(RELAY_SCRIPT)],
+                    ["python3", str(SYNC_SERVER_SCRIPT)],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
                 )
-            QTimer.singleShot(800, self.refresh_discord_status)
+            QTimer.singleShot(800, self.refresh_sync_status)
 
-        def test_discord(self) -> None:
-            subprocess.Popen(["sung-discord-rpc", "--test"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            self.status_hint.setText("Sending 15s test presence to Discord...")
-
-        def refresh_discord_status(self) -> None:
-            rpc_out, relay_out = _discord_status_text()
-            self.discord_status_box.setPlainText(f"{rpc_out}\n\n{relay_out}")
+        def refresh_sync_status(self) -> None:
+            self.sync_status_box.setPlainText(_sync_status_text())
 
         def save_settings(self) -> None:
             data = core.load_store()

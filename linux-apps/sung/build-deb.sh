@@ -212,47 +212,16 @@ PY
     PYTHON_NOTE="Bundles pure-Python ytmusicapi ${YTM_VER} under /usr/lib/${PKG_NAME}/pylib (used automatically when ~/.local/lib/sung/runtime is absent)."
 fi
 
-# Install Discord Rich Presence bridge (MPRIS -> Discord IPC, supports native/Flatpak/Snap Discord).
-install -D -m 0755 "$ROOT_DIR/bridge/sung_discord_rpc.py" "$STAGE_DIR/usr/lib/${PKG_NAME}/sung_discord_rpc.py"
-cat > "$STAGE_DIR/usr/bin/sung-discord-rpc" <<'EOF'
-#!/usr/bin/env bash
-exec python3 /usr/lib/sung-next/sung_discord_rpc.py "$@"
-EOF
-chmod 0755 "$STAGE_DIR/usr/bin/sung-discord-rpc"
-
-# Move real binary under /usr/lib/sung-next/ and install smart wrapper in /usr/bin/sung-next.
-# The wrapper handles:
-#   - `sung-next --discord ...` forwarded to `sung-discord-rpc`
-#   - Bundled ytmusicapi PYTHONPATH (skipped when ~/.local/lib/sung/runtime exists)
-#   - Auto-launching Discord Rich Presence alongside normal GUI launches
+# Move real binary under /usr/lib/sung-next/ and install wrapper in /usr/bin/sung-next
+# to inject bundled ytmusicapi PYTHONPATH when ~/.local/lib/sung/runtime is absent.
 mkdir -p "$STAGE_DIR/usr/lib/${PKG_NAME}"
 mv "$STAGE_DIR/usr/bin/${PKG_NAME}" "$STAGE_DIR/usr/lib/${PKG_NAME}/${PKG_NAME}"
 chmod 0755 "$STAGE_DIR/usr/lib/${PKG_NAME}/${PKG_NAME}"
 
 cat > "$STAGE_DIR/usr/bin/${PKG_NAME}" <<'EOF'
 #!/usr/bin/env bash
-if [ "${1:-}" = "--discord" ]; then
-    shift
-    exec /usr/bin/sung-discord-rpc "$@"
-fi
-
 if [ ! -x "${HOME}/.local/lib/sung/runtime/bin/python" ] && [ -d "/usr/lib/sung-next/pylib" ]; then
     export PYTHONPATH="/usr/lib/sung-next/pylib${PYTHONPATH:+:$PYTHONPATH}"
-fi
-
-start_discord=1
-case "${1:-}" in
-    --play-pause|--next|--previous|--version|--help|-h|-V|--status|--follow|--volume|--seek|--like|--shuffle|--repeat|--play|--queue)
-        start_discord=0
-        ;;
-esac
-
-if [ "$start_discord" -eq 1 ] && [ -x /usr/bin/sung-discord-rpc ]; then
-    if command -v setsid >/dev/null 2>&1; then
-        setsid /usr/bin/sung-discord-rpc --watch-pid "$$" --quiet </dev/null >/dev/null 2>&1 &
-    else
-        /usr/bin/sung-discord-rpc --watch-pid "$$" --quiet </dev/null >/dev/null 2>&1 &
-    fi
 fi
 
 exec /usr/lib/sung-next/sung-next "$@"
@@ -288,12 +257,9 @@ cp "$ROOT_DIR/packaging/DEBIAN/postrm" "$STAGE_DIR/DEBIAN/postrm"
 
 find "$STAGE_DIR" -type d -exec chmod 0755 {} +
 chmod 0644 "$STAGE_DIR/DEBIAN/control"
-chmod 0755 "$STAGE_DIR/DEBIAN/postinst" "$STAGE_DIR/DEBIAN/postrm" "$STAGE_DIR/usr/bin/${PKG_NAME}" "$STAGE_DIR/usr/bin/sung-discord-rpc"
+chmod 0755 "$STAGE_DIR/DEBIAN/postinst" "$STAGE_DIR/DEBIAN/postrm" "$STAGE_DIR/usr/bin/${PKG_NAME}"
 if [ -f "$STAGE_DIR/usr/lib/${PKG_NAME}/${PKG_NAME}" ]; then
     chmod 0755 "$STAGE_DIR/usr/lib/${PKG_NAME}/${PKG_NAME}"
-fi
-if [ -f "$STAGE_DIR/usr/lib/${PKG_NAME}/sung_discord_rpc.py" ]; then
-    chmod 0755 "$STAGE_DIR/usr/lib/${PKG_NAME}/sung_discord_rpc.py"
 fi
 
 rm -f "$DIST_DIR/${PKG_NAME}_"*_"${DEB_ARCH}.deb"

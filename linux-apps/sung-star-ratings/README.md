@@ -11,7 +11,7 @@ Star rating extension for **[yappologistic/Sung](https://github.com/yappologisti
   - Re-rating a different value within 5 minutes replaces the rating
   - Re-rating after 5 minutes appends to history and computes a time-weighted canonical score
 - **Weighted Random Playlist Generator** (linear or exponential weighting)
-- **Built-in Discord RPC & Relay Status Panel** (Flatpak Discord ready)
+- **PC Sync Server & ADB Wireless Sync Status Panel**
 - **CLI Support** for media keys/shortcuts (`--rate 4.5`, `--status`, `--sync`, `--weighted 25`)
 
 ## Build & Install

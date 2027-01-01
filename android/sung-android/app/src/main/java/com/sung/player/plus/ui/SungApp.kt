@@ -106,14 +106,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sung.player.plus.BuildConfig
 import com.sung.player.plus.catalog.SungCatalog
-import com.sung.player.plus.discord.RatingSyncClient
+import com.sung.player.plus.sync.RatingSyncClient
 import com.sung.player.plus.lyrics.SungLyrics
 import com.sung.player.plus.model.CollectionDetail
 import com.sung.player.plus.model.CollectionItem
 import com.sung.player.plus.model.CollectionKind
-import com.sung.player.plus.model.DiscordDisplayStyle
-import com.sung.player.plus.model.DiscordMode
-import com.sung.player.plus.model.DiscordStateKind
 import com.sung.player.plus.model.LocalPlaylist
 import com.sung.player.plus.model.Lyrics
 import com.sung.player.plus.model.PlaybackSnapshot
@@ -397,7 +394,6 @@ fun SungApp(
                         likedIds = likedIds,
                         ratingsMap = ratingsMap,
                         onRefresh = { loadHome() },
-                        onOpenDiscordSettings = { detail = null; tab = Tab.SETTINGS },
                         onPlay = { list, idx -> play(list, idx) },
                         onOpenCollection = { detail = DetailScreen.Remote(it) },
                         onToggleLike = { store.toggleLike(it); refreshLibrary() },
@@ -675,7 +671,6 @@ private fun HomeTab(
     likedIds: Set<String>,
     ratingsMap: Map<String, Double>,
     onRefresh: () -> Unit,
-    onOpenDiscordSettings: () -> Unit,
     onPlay: (List<Track>, Int) -> Unit,
     onOpenCollection: (CollectionItem) -> Unit,
     onToggleLike: (Track) -> Unit,
@@ -694,26 +689,7 @@ private fun HomeTab(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Sung+", color = SungColors.TextHeading, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    Text("YouTube Music • Star Ratings • Discord RPC", color = SungColors.TextMuted, fontSize = 12.sp)
-                }
-                val ds = snapshot.discordStatus
-                val (badgeBg, badgeFg, badgeLabel) = when (ds.state) {
-                    DiscordStateKind.CONNECTED -> Triple(SungColors.OkBg, SungColors.Ok, "Discord Live")
-                    DiscordStateKind.CONNECTING -> Triple(SungColors.DiscordBg, SungColors.AccentCyan, "Discord")
-                    DiscordStateKind.ERROR -> Triple(SungColors.ErrorBg, SungColors.Error, "Discord !")
-                    DiscordStateKind.OFF -> Triple(SungColors.Card, SungColors.TextMuted, "Discord")
-                }
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(badgeBg)
-                        .clickable { onOpenDiscordSettings() }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Rounded.Headset, null, tint = badgeFg, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(badgeLabel, color = badgeFg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("YouTube Music • Star Ratings", color = SungColors.TextMuted, fontSize = 12.sp)
                 }
                 IconButton(onClick = onRefresh) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = SungColors.AccentCyan)
@@ -1298,36 +1274,8 @@ private fun SettingsTab(
     var halfStars by remember { mutableStateOf(store.halfStarsEnabled) }
     var averaging by remember { mutableStateOf(store.ratingAveragingEnabled) }
 
-    val initialDiscord = remember { store.discordSettings }
-    var discordEnabled by remember { mutableStateOf(initialDiscord.enabled) }
-    var discordMode by remember { mutableStateOf(initialDiscord.mode) }
-    var relayUrl by remember { mutableStateOf(initialDiscord.relayUrl) }
-    var appId by remember { mutableStateOf(initialDiscord.applicationId) }
-    var gatewayToken by remember { mutableStateOf(initialDiscord.gatewayToken) }
-    var showToken by remember { mutableStateOf(false) }
-    var displayStyle by remember { mutableStateOf(initialDiscord.displayStyle) }
-    var showTimestamps by remember { mutableStateOf(initialDiscord.showTimestamps) }
-    var showPaused by remember { mutableStateOf(initialDiscord.showWhenPaused) }
-    var showArtwork by remember { mutableStateOf(initialDiscord.showArtwork) }
+    var pcSyncUrl by remember { mutableStateOf(store.pcSyncUrl) }
     var savedBanner by remember { mutableStateOf("") }
-
-    fun pushDiscordConfig(enabledOverride: Boolean = discordEnabled) {
-        onEnsureService()
-        val updated = initialDiscord.copy(
-            enabled = enabledOverride,
-            mode = discordMode,
-            relayUrl = relayUrl.trim(),
-            applicationId = appId.trim(),
-            gatewayToken = gatewayToken.trim(),
-            displayStyle = displayStyle,
-            showTimestamps = showTimestamps,
-            showWhenPaused = showPaused,
-            showArtwork = showArtwork,
-        )
-        store.discordSettings = updated
-        SungPlaybackService.instance?.applyDiscordSettings(updated)
-        savedBanner = "Saved!"
-    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -1358,131 +1306,24 @@ private fun SettingsTab(
         }
 
         item {
-            SettingsCard("Discord Rich Presence") {
-                val ds = snapshot.discordStatus
-                val (sBg, sFg) = when (ds.state) {
-                    DiscordStateKind.CONNECTED -> SungColors.OkBg to SungColors.Ok
-                    DiscordStateKind.CONNECTING -> SungColors.DiscordBg to SungColors.AccentCyan
-                    DiscordStateKind.ERROR -> SungColors.ErrorBg to SungColors.Error
-                    DiscordStateKind.OFF -> SungColors.Input to SungColors.TextMuted
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(sBg).padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(ds.message, color = sFg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        if (ds.lastTrack.isNotBlank()) {
-                            Text(ds.lastTrack, color = SungColors.TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    Icon(Icons.Rounded.Headset, null, tint = sFg, modifier = Modifier.size(18.dp))
-                }
-
-                SettingToggle("Enable Discord Status", "Show \"Listening to Sung\" on your Discord profile", discordEnabled) {
-                    discordEnabled = it; pushDiscordConfig(enabledOverride = it)
-                }
-
-                Text("Connection Mode", color = SungColors.TextMuted, fontSize = 12.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DiscordMode.entries.forEach { m ->
-                        FilterChip(
-                            selected = discordMode == m,
-                            onClick = { discordMode = m },
-                            label = { Text(m.label, fontSize = 11.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = SungColors.Input,
-                                labelColor = SungColors.TextMuted,
-                                selectedContainerColor = SungColors.DiscordBg,
-                                selectedLabelColor = SungColors.AccentCyan,
-                            ),
-                        )
-                    }
-                }
-
-                Text("Member List Display", color = SungColors.TextMuted, fontSize = 12.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DiscordDisplayStyle.entries.forEach { style ->
-                        FilterChip(
-                            selected = displayStyle == style,
-                            onClick = { displayStyle = style },
-                            label = { Text(style.label, fontSize = 11.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = SungColors.Input,
-                                labelColor = SungColors.TextMuted,
-                                selectedContainerColor = SungColors.InfoBg,
-                                selectedLabelColor = SungColors.AccentCyan,
-                            ),
-                        )
-                    }
-                }
-
-                if (discordMode == DiscordMode.RELAY || discordMode == DiscordMode.BOTH) {
-                    OutlinedTextField(
-                        value = relayUrl,
-                        onValueChange = { relayUrl = it; savedBanner = "" },
-                        label = { Text("PC Relay URL (zero token, official IPC)", fontSize = 12.sp) },
-                        placeholder = { Text(BuildConfig.DEFAULT_DISCORD_RELAY_URL) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = fieldColors(),
-                    )
-                }
-
+            SettingsCard("PC Sync") {
                 OutlinedTextField(
-                    value = appId,
-                    onValueChange = { appId = it; savedBanner = "" },
-                    label = { Text("Discord Application ID (optional for artwork proxy)", fontSize = 12.sp) },
+                    value = pcSyncUrl,
+                    onValueChange = { pcSyncUrl = it; savedBanner = "" },
+                    label = { Text("PC Sync Server URL", fontSize = 12.sp) },
+                    placeholder = { Text(BuildConfig.DEFAULT_PC_SYNC_URL) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     colors = fieldColors(),
                 )
-
-                if (discordMode == DiscordMode.GATEWAY || discordMode == DiscordMode.BOTH) {
-                    OutlinedTextField(
-                        value = gatewayToken,
-                        onValueChange = { gatewayToken = it; savedBanner = "" },
-                        label = { Text("Discord Token (optional, phone-only mode)", fontSize = 12.sp) },
-                        singleLine = true,
-                        visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showToken = !showToken }) {
-                                Icon(if (showToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, "Toggle token", tint = SungColors.TextMuted)
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = fieldColors(),
-                    )
-                    Text(
-                        "Stored locally on this device only (never logged). Direct Gateway uses an unofficial user session; PC Relay uses Discord's official desktop IPC.",
-                        color = SungColors.Warn,
-                        fontSize = 11.sp,
-                    )
-                }
-
-                SettingToggle("Live Progress Bar", "Send start/end timestamps", showTimestamps) { showTimestamps = it }
-                SettingToggle("Show When Paused", "Keep status visible while paused", showPaused) { showPaused = it }
-                SettingToggle("Album Cover Art", "Use cover art (with iTunes HTTPS lookup)", showArtwork) { showArtwork = it }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { pushDiscordConfig() },
-                        colors = ButtonDefaults.buttonColors(containerColor = SungColors.Discord),
-                        modifier = Modifier.weight(1f),
-                    ) { Text(savedBanner.ifBlank { "Save" }, color = Color.White) }
-                    OutlinedButton(
-                        onClick = {
-                            pushDiscordConfig(enabledOverride = true)
-                            discordEnabled = true
-                            SungPlaybackService.instance?.sendDiscordTest()
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Test", color = SungColors.AccentCyan) }
-                    OutlinedButton(onClick = { SungPlaybackService.instance?.clearDiscordPresence() }) {
-                        Text("Clear", color = SungColors.TextMuted)
-                    }
-                }
+                Button(
+                    onClick = {
+                        store.pcSyncUrl = pcSyncUrl.trim()
+                        savedBanner = "Saved!"
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SungColors.Accent),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(savedBanner.ifBlank { "Save" }, color = Color(0xFF0B0D14)) }
             }
         }
 
@@ -1503,7 +1344,7 @@ private fun SettingsTab(
         item {
             SettingsCard("About Sung+") {
                 Text(
-                    text = "Sung+ v${BuildConfig.VERSION_NAME} (${BuildConfig.APPLICATION_ID})\nUpgraded custom Android edition of yappologistic/Sung with spicetify-star-ratings Rating folder playlists, time-weighted averaging, PC↔Pixel sync, dual-mode Discord Rich Presence, multi-client audio resolver, and sleep timer.\nTheme: TokyoNight-Sapphire dark.",
+                    text = "Sung+ v${BuildConfig.VERSION_NAME} (${BuildConfig.APPLICATION_ID})\nUpgraded custom Android edition of yappologistic/Sung with spicetify-star-ratings Rating folder playlists, time-weighted averaging, PC↔Pixel sync, multi-client audio resolver, and sleep timer.\nTheme: TokyoNight-Sapphire dark.",
                     color = SungColors.TextMuted,
                     fontSize = 12.sp,
                 )

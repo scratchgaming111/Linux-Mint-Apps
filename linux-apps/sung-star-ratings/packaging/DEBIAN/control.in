@@ -8,11 +8,11 @@ Maintainer: Linux Mint Local Package <local@localhost>
 Homepage: https://github.com/brimell/spicetify-star-ratings
 Depends: python3, python3-pyqt6, sung-next
 Recommends: python3-dbus
-Description: Star Ratings extension & Discord manager for Sung music player
+Description: Star Ratings extension for Sung music player
  Inspired by brimell/spicetify-star-ratings. Rate tracks from 0.0 to 5.0 stars
  (with optional half-stars, 5-minute safeguard window, and time-weighted
  averaging). Automatically maintains a "Rating" folder and all rated playlists
  (0, 0.5, 1, ..., 5) with star cover art inside Sung's library.
  .
- Includes a weighted random playlist generator, bi-directional Pixel 10 Sung+
- rating sync, and a Discord Rich Presence / Relay status panel.
+ Includes a weighted random playlist generator and bi-directional Pixel 10 Sung+
+ rating sync.

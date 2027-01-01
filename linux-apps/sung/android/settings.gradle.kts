@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "SungAndroid"
-include(":phone", ":wear")
+rootProject.name = "SungPixel10"
+include(":app")
