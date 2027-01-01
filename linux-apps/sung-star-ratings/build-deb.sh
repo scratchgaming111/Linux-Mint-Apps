@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG_NAME="sung-star-ratings"
-VERSION="1.1.0"
+VERSION="1.1.1"
 STAGE_DIR="$ROOT_DIR/build/pkg"
 DIST_DIR="$ROOT_DIR/dist"
 DEB_FILE="$DIST_DIR/${PKG_NAME}_${VERSION}_all.deb"
