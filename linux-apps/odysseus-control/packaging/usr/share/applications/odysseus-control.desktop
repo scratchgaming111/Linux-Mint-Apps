@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Odysseus & Ajax Control
+GenericName=Odysseus & Ajax-9B Control Panel
+Comment=Turn Odysseus and Ajax-9B on or off anytime, adjust context window, and sync OpenCode
+Exec=/usr/bin/odysseus-control
+Icon=odysseus-control
+Terminal=false
+Type=Application
+Categories=Projects;Development;Utility;
+Keywords=odysseus;ajax;ai;llm;llama;opencode;uncensored;vulkan;pewdiepie;
+StartupNotify=true

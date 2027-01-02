@@ -1,0 +1,14 @@
+Package: odysseus-control
+Version: 1.0.0
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.10), python3-pyqt6, curl
+Maintainer: linux <linux@localhost>
+Description: Desktop & system tray control panel for Odysseus and Ajax-9B
+ PyQt6 control panel styled in TokyoNight-Sapphire to turn Odysseus and
+ the local Ajax-9B (llama.cpp Vulkan + required LoRA adapter) model on
+ or off anytime, switch context window (8K to 256K) and KV cache
+ quantization (q8_0/q4_0/f16), toggle vision/MTP/no-think flags, keep
+ running in the system tray with optional login autostart, auto-sync
+ OpenCode v2 config, view live logs, and run health/speed smoke tests.
