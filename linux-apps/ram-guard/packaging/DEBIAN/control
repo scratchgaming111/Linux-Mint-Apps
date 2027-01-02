@@ -1,0 +1,14 @@
+Package: ram-guard
+Version: 1.0.0
+Section: utils
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.10), python3-gi, python3-cairo, gir1.2-gtk-3.0, pkexec | policykit-1
+Recommends: gir1.2-ayatanaappindicator3-0.1
+Maintainer: linux <linux@localhost>
+Description: RAM Guard — Live RAM monitor, safe reducer, and AI prompt assistant
+ RAM Guard monitors system memory, swap, GPU/TTM pool reclaimable pages, and
+ grouped/individual processes in a lightweight native GTK3 interface. Includes
+ one-click safe reclamation actions (GPU TTM pool drain, drop page caches,
+ memory compaction) via an allow-listed polkit helper and built-in AI prompt
+ buttons that inject live RAM snapshots for clipboard or terminal AI CLIs.

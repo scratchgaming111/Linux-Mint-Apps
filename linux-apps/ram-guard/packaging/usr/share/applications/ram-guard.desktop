@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=RAM Guard
+GenericName=Memory Monitor & Reducer
+Comment=Live RAM usage monitor, safe GPU/cache reducer, and AI prompt buttons
+Exec=/usr/bin/ram-guard
+Icon=ram-guard
+Terminal=false
+Categories=System;Utility;Monitor;
+Keywords=ram;memory;cache;ttm;gpu;swap;ai;prompt;optimizer;
+StartupWMClass=org.linuxmint.ramguard
